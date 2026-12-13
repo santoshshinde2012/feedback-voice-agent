@@ -1,39 +1,26 @@
 import { AudioLines, LayoutDashboard, Menu, Moon, Plus, Sun, Waypoints, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { fetchConfig, fetchFeedback, fetchStats } from "./api";
 import { Reports } from "./components/Reports";
 import { Studio } from "./components/Studio";
 import { SystemView } from "./components/System";
-import type { FeedbackRecord, FeedbackStats, PipelineId, RouteId, StudioConfig, Workspace } from "./types";
-
-type Theme = "light" | "dark";
+import { useTheme } from "./hooks/useTheme";
+import { useWorkspace } from "./hooks/useWorkspace";
+import type { Workspace } from "./types";
 
 export function App() {
-  const [config, setConfig] = useState<StudioConfig | null>(null);
-  const [records, setRecords] = useState<FeedbackRecord[]>([]);
-  const [stats, setStats] = useState<FeedbackStats | null>(null);
+  const workspace = useWorkspace();
+  const { theme, toggle } = useTheme();
   const [view, setView] = useState<Workspace>(viewFromPath(window.location.pathname));
-  const [error, setError] = useState("");
   const [selectedId, setSelectedId] = useState("");
-  const [route, setRoute] = useState<RouteId>("krisp_split_path");
-  const [pipeline, setPipeline] = useState<PipelineId>("modular");
   const [navOpen, setNavOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [toast, setToast] = useState("");
-  const [query, setQuery] = useState({ route: "", pipeline: "", sentiment: "", q: "" });
   const [sessionKey, setSessionKey] = useState(0);
-  const [theme, setTheme] = useState<Theme>(() => readTheme());
+  const { config, records, stats, error, query, setQuery, route, setRoute, pipeline, setPipeline, reload } = workspace;
 
   useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    localStorage.setItem("feedback-studio-theme", theme);
-  }, [theme]);
-
-  useEffect(() => {
-    void reload().catch((err: unknown) => {
-      setError(err instanceof Error ? err.message : "The studio could not load.");
-    });
-  }, []);
+    if (!selectedId && records[0]) setSelectedId(records[0].session_id);
+  }, [records, selectedId]);
 
   useEffect(() => {
     if (!toast) return;
@@ -48,20 +35,6 @@ export function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-
-  async function reload(next = query) {
-    const [nextConfig, nextRecords, nextStats] = await Promise.all([
-      fetchConfig(),
-      fetchFeedback(next),
-      fetchStats(),
-    ]);
-    setConfig(nextConfig);
-    setRecords(nextRecords);
-    setStats(nextStats);
-    setRoute((current) => current || nextConfig.default_route);
-    setPipeline((current) => current || nextConfig.default_pipeline);
-    if (!selectedId && nextRecords[0]) setSelectedId(nextRecords[0].session_id);
-  }
 
   function show(next: Workspace) {
     setView(next);
@@ -143,7 +116,7 @@ export function App() {
           {records.length === 0 ? <p className="muted">No sessions yet.</p> : null}
         </div>
         <div className="rail-foot">
-          <button type="button" className="theme-toggle" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
+          <button type="button" className="theme-toggle" onClick={toggle}>
             {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
             <span className="hide-collapsed">{theme === "dark" ? "Light theme" : "Dark theme"}</span>
           </button>
@@ -182,10 +155,7 @@ export function App() {
             onOpenStudio={() => show("studio")}
             notify={notify}
             query={query}
-            onQuery={(next) => {
-              setQuery(next);
-              void reload(next);
-            }}
+            onQuery={setQuery}
           />
         ) : null}
         {view === "system" ? <SystemView config={config} route={route} pipeline={pipeline} /> : null}
@@ -201,10 +171,3 @@ function viewFromPath(path: string): Workspace {
   return "studio";
 }
 
-function readTheme(): Theme {
-  try {
-    return localStorage.getItem("feedback-studio-theme") === "dark" ? "dark" : "light";
-  } catch {
-    return "light";
-  }
-}

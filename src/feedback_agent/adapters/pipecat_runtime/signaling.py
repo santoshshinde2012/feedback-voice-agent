@@ -12,7 +12,7 @@ from pipecat.transports.smallwebrtc.request_handler import (
     SmallWebRTCRequestHandler,
 )
 
-StartBot = Callable[[SmallWebRTCConnection, Any], Coroutine[Any, Any, None]]
+StartBot = Callable[..., Coroutine[Any, Any, None]]
 
 
 class WebRTCSignaling:

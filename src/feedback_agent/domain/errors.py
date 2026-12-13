@@ -23,3 +23,11 @@ class IsolatorUnavailable(FeedbackError):
 
 class ExtractionError(FeedbackError):
     """Structured feedback could not be read from the model output."""
+
+
+class OfferRejected(FeedbackError):
+    """A WebRTC offer or patch could not be accepted."""
+
+    def __init__(self, detail: str) -> None:
+        self.detail = detail
+        super().__init__(detail)

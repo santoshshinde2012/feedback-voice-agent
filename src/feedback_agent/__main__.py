@@ -7,7 +7,7 @@ import uvicorn
 
 from feedback_agent.adapters.tls import ensure_ssl_cert_file
 from feedback_agent.bootstrap.config import load_config
-from feedback_agent.bootstrap.logging import configure_logging
+from feedback_agent.observability import configure_logging
 
 
 def main() -> None:
@@ -26,7 +26,7 @@ def main() -> None:
         config.krisp_viva_configured,
     )
     uvicorn.run(
-        "feedback_agent.api.app:create_app",
+        "feedback_agent.bootstrap.server:create_app",
         factory=True,
         host=config.host,
         port=config.port,

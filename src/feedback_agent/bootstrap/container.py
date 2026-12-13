@@ -14,6 +14,7 @@ from feedback_agent.adapters.isolators.krisp_cloud import KrispCloudVoiceCleaner
 from feedback_agent.adapters.isolators.krisp_viva import KrispVivaVoiceCleaner
 from feedback_agent.adapters.isolators.registry import IsolatorRegistry
 from feedback_agent.adapters.openai.chat import OpenAIChatClient
+from feedback_agent.adapters.pipecat_runtime.media_runner import PipecatLiveMediaRunner
 from feedback_agent.adapters.pipecat_runtime.signaling import WebRTCSignaling
 from feedback_agent.adapters.pipelines.openai_strategy import OpenAIVoicePipeline
 from feedback_agent.adapters.pipelines.registry import PipelineRegistry
@@ -23,6 +24,7 @@ from feedback_agent.adapters.tls import ensure_ssl_cert_file
 from feedback_agent.application.demo_call import DemoFeedbackUseCase
 from feedback_agent.application.export import FeedbackExportUseCase
 from feedback_agent.application.live_call import LiveFeedbackUseCase
+from feedback_agent.application.offers import LiveOfferService
 from feedback_agent.application.query import FeedbackQueryUseCase
 from feedback_agent.application.scenario import AGENT_REPLIES
 from feedback_agent.bootstrap.config import AppConfig
@@ -44,6 +46,22 @@ class Container:
     rules: RuleBasedFeedbackExtractor
     live_pipelines: PipelineRegistry
     repository: SqliteFeedbackRepository
+    offers: LiveOfferService
+
+    @property
+    def events(self) -> MemoryEventBus:
+        return self.bus
+
+    async def ready(self) -> bool:
+        try:
+            return await self.repository.ping()
+        except Exception:
+            return False
+
+    async def shutdown(self) -> None:
+        self.live.drop_open()
+        await self.signaling.close()
+        await self.repository.close()
 
 
 def _scripted(mode: VoicePipelineMode) -> Callable[[], VoicePipelineStrategy]:
@@ -120,6 +138,26 @@ def build_container(config: AppConfig) -> Container:
     )
     query = FeedbackQueryUseCase(repository)
     export = FeedbackExportUseCase(query)
+    signaling = WebRTCSignaling()
+    runner = PipecatLiveMediaRunner(
+        isolators=isolators,
+        live=live,
+        publisher=bus,
+        backend=config.krisp_backend,
+        api_key=config.secret(config.openai_api_key),
+        stt_model=config.stt_model,
+        llm_model=config.llm_model,
+        tts_model=config.tts_model,
+        tts_voice=config.tts_voice,
+        realtime_model=config.realtime_model,
+    )
+    offers = LiveOfferService(
+        live=live,
+        signaling=signaling,
+        runner=runner,
+        default_route=config.default_route,
+        default_pipeline=config.default_pipeline,
+    )
     return Container(
         config=config,
         bus=bus,
@@ -128,8 +166,9 @@ def build_container(config: AppConfig) -> Container:
         query=query,
         export=export,
         isolators=isolators,
-        signaling=WebRTCSignaling(),
+        signaling=signaling,
         rules=rules,
         live_pipelines=live_pipelines,
         repository=repository,
+        offers=offers,
     )

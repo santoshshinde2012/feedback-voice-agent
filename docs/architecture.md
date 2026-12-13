@@ -9,7 +9,7 @@ browser  -->  api/  -->  application/  -->  ports/  <--  adapters/
                            domain/  <-------- domain/
 ```
 
-`domain/` has no ports, no adapters, and no web framework. `application/` may import `domain/` and `ports/` only. `tests/test_architecture.py` parses every file and fails the build if that direction is broken.
+`domain/` imports nothing else in this package. `ports/` imports `domain/` only. `application/` imports `domain/` and `ports/` only. `api/` imports `application/`, `domain/`, and `ports/` only. `bootstrap/` is the only place that constructs Krisp, OpenAI, SQLite, and Pipecat objects and hands them to use cases. `tests/test_architecture.py` parses every file and fails the build if that direction is broken.
 
 ## Single responsibility
 
@@ -22,8 +22,8 @@ browser  -->  api/  -->  application/  -->  ports/  <--  adapters/
 | `adapters/extractors/` | Rule extractor and the OpenAI JSON extractor, plus a fallback that tries one then the other | Storage |
 | `adapters/storage/` | SQLite and an in-memory store with the same methods | Extraction |
 | `adapters/pipecat_runtime/` | Pipeline assembly, the route processor, the transcript observer, the WebRTC runner | Domain rules |
-| `application/` | `DemoFeedbackUseCase`, `LiveFeedbackUseCase`, `FeedbackQueryUseCase`, `FeedbackExportUseCase` | Vendor SDKs |
-| `api/` | JSON, server-sent events, static `web/dist`, loopback checks | Business rules |
+| `application/` | `DemoFeedbackUseCase`, `LiveFeedbackUseCase`, `LiveOfferService`, `FeedbackQueryUseCase`, `FeedbackExportUseCase` | Vendor SDKs |
+| `api/` | JSON, server-sent events, static `web/dist`, loopback checks, rate limit, security headers | Business rules and vendor SDKs |
 | `bootstrap/` | YAML, environment, and wiring | Request handling |
 
 ## Open/closed

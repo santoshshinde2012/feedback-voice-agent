@@ -1,20 +1,9 @@
 import { Copy, Mic, MicOff, Phone, PhoneOff, Sparkles } from "lucide-react";
-import { useEffect, useState } from "react";
-import { copyText, openLiveSession, startDemo, streamSession } from "../api";
-import { startLiveCall, type LiveCall } from "../live/call";
-import type {
-  CallState,
-  FeedbackRecord,
-  PipelineId,
-  RouteId,
-  StudioConfig,
-  Telemetry,
-  TranscriptTurn,
-} from "../types";
+import { copyText } from "../api";
+import { useStudioCall } from "../hooks/useStudioCall";
+import type { CallState, FeedbackRecord, PipelineId, RouteId, StudioConfig } from "../types";
 import { Transcript } from "./Transcript";
 import { Widget } from "./Widget";
-
-const idleCounters = { leaked: 0, bargeIns: 0, clipped: 0, turns: 0, latency: 0 };
 
 const SCENARIOS: { title: string; route: RouteId }[] = [
   { title: "Noisy Café", route: "raw" },
@@ -39,153 +28,25 @@ export function Studio({
   onSaved: (record: FeedbackRecord) => void;
   notify: (message: string) => void;
 }) {
-  const [mode, setMode] = useState<"demo" | "live">("demo");
-  const [state, setState] = useState<CallState>("idle");
-  const [turns, setTurns] = useState<TranscriptTurn[]>([]);
-  const [receivedAt, setReceivedAt] = useState<Record<number, string>>({});
-  const [counters, setCounters] = useState(idleCounters);
-  const [seconds, setSeconds] = useState(0);
-  const [muted, setMuted] = useState(false);
-  const [live, setLive] = useState<LiveCall | null>(null);
-  const [guidance, setGuidance] = useState("");
-  const [report, setReport] = useState<FeedbackRecord | null>(null);
-  const liveReason = liveBlocker(config, route);
-  const running = state === "connecting" || state === "listening" || state === "speaking" || state === "extracting";
-
-  useEffect(() => {
-    if (!running) return;
-    const timer = window.setInterval(() => setSeconds((value) => value + 1), 1000);
-    return () => window.clearInterval(timer);
-  }, [running]);
-
-  function stamp(turn: TranscriptTurn) {
-    const at = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    setReceivedAt((current) => ({ ...current, [turn.turn_index]: at }));
-    setTurns((current) => [...current, turn]);
-  }
-
-  async function runDemo(nextRoute?: RouteId) {
-    const chosen = nextRoute ?? route;
-    if (nextRoute) onRoute(nextRoute);
-    setGuidance("");
-    setTurns([]);
-    setReceivedAt({});
-    setReport(null);
-    setCounters(idleCounters);
-    setSeconds(0);
-    setState("connecting");
-    const controller = new AbortController();
-    try {
-      const { sessionId } = await startDemo({ route: chosen, pipeline, paceMs: config.demo_pace_ms });
-      setState("listening");
-      await streamSession(
-        sessionId,
-        (event) => {
-          if (event.kind === "turn") {
-            const turn = event.payload.turn as TranscriptTurn;
-            stamp(turn);
-            setState(turn.role === "agent" ? "speaking" : "listening");
-          }
-          if (event.kind === "telemetry") {
-            const telemetry = event.payload as unknown as Telemetry;
-            setCounters({
-              leaked: telemetry.leaked_background_words,
-              bargeIns: telemetry.false_barge_ins,
-              clipped: telemetry.clipped_words,
-              turns: telemetry.caller_turns + telemetry.agent_turns + telemetry.bystander_turns,
-              latency: telemetry.isolation_latency_ms,
-            });
-          }
-          if (event.kind === "error") {
-            setState("error");
-            setGuidance(String(event.payload.message ?? "The demo call failed."));
-          }
-        },
-        controller.signal,
-      );
-      setState("extracting");
-      const saved = (await fetch(`/api/feedback/${sessionId}`).then((response) => response.json())) as FeedbackRecord;
-      setReport(saved);
-      onSaved(saved);
-      setState("saved");
-      notify("Report saved");
-    } catch (error) {
-      setState("error");
-      setGuidance(error instanceof Error ? error.message : "The demo call failed.");
-    }
-  }
-
-  async function runLive() {
-    if (liveReason) {
-      setGuidance(liveReason);
-      return;
-    }
-    setGuidance("");
-    setTurns([]);
-    setReceivedAt({});
-    setReport(null);
-    setCounters(idleCounters);
-    setSeconds(0);
-    setState("connecting");
-    try {
-      const opened = await openLiveSession({ route, pipeline });
-      const call = await startLiveCall({
-        sessionId: opened.sessionId,
-        route,
-        pipeline,
-        onState: (next) => setState(next === "connected" ? "listening" : next === "error" ? "error" : "idle"),
-        onUserText: (text) => pushLive("caller", text),
-        onBotText: (text) => pushLive("agent", text),
-      });
-      setLive(call);
-      setState("listening");
-    } catch (error) {
-      setState("error");
-      const message = error instanceof Error ? error.message : "The live call did not start.";
-      setGuidance(
-        message.includes("Permission") || message.includes("NotAllowed")
-          ? "The browser blocked the microphone. Allow microphone access and try again."
-          : message,
-      );
-    }
-  }
-
-  function pushLive(role: TranscriptTurn["role"], text: string) {
-    const at = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    setTurns((current) => {
-      const turn: TranscriptTurn = {
-        turn_index: current.length,
-        role,
-        text,
-        leaked_background: [],
-        clipped_words: [],
-        false_barge_in: false,
-        clipped: false,
-        route,
-        pipeline_mode: pipeline,
-      };
-      setReceivedAt((times) => ({ ...times, [turn.turn_index]: at }));
-      return [...current, turn];
-    });
-    setCounters((current) => ({ ...current, turns: current.turns + 1 }));
-    setState(role === "agent" ? "speaking" : "listening");
-  }
-
-  async function endCall() {
-    if (live) {
-      await live.disconnect();
-      setLive(null);
-    }
-    setState("saved");
-    notify("Call ended");
-  }
-
-  function toggleMute() {
-    const next = !muted;
-    setMuted(next);
-    live?.setMicEnabled(!next);
-    if (mode === "demo") notify("The demo call does not use your microphone.");
-  }
+  const {
+    mode,
+    setMode,
+    state,
+    turns,
+    receivedAt,
+    counters,
+    seconds,
+    muted,
+    live,
+    guidance,
+    report,
+    liveReason,
+    running,
+    runDemo,
+    runLive,
+    endCall,
+    toggleMute,
+  } = useStudioCall({ config, route, pipeline, onRoute, onSaved, notify });
 
   const routeLabel = route === "raw" ? "Raw Mic" : route === "krisp_isolation" ? "Krisp Isolation" : "Krisp Split Path";
 
@@ -195,8 +56,8 @@ export function Studio({
         <div className="seg-group">
           <span>Pipeline</span>
           <div className="seg" role="group" aria-label="OpenAI pipeline">
-            <button type="button" className={pipeline === "modular" ? "on" : ""} onClick={() => onPipeline("modular")}>Modular STT→LLM→TTS</button>
-            <button type="button" className={pipeline === "realtime" ? "on" : ""} onClick={() => onPipeline("realtime")}>OpenAI Realtime</button>
+            <button type="button" className={pipeline === "modular" ? "on" : ""} aria-pressed={pipeline === "modular"} onClick={() => onPipeline("modular")}>Modular STT→LLM→TTS</button>
+            <button type="button" className={pipeline === "realtime" ? "on" : ""} aria-pressed={pipeline === "realtime"} onClick={() => onPipeline("realtime")}>OpenAI Realtime</button>
           </div>
         </div>
         <div className="seg-group">
@@ -210,8 +71,8 @@ export function Studio({
         <div className="seg-group">
           <span>Input mode</span>
           <div className="seg" role="group" aria-label="Call mode">
-            <button type="button" className={mode === "demo" ? "on" : ""} onClick={() => setMode("demo")}>$0 Demo</button>
-            <button type="button" className={mode === "live" ? "on" : ""} onClick={() => setMode("live")}>Live Mic</button>
+            <button type="button" className={mode === "demo" ? "on" : ""} aria-pressed={mode === "demo"} onClick={() => setMode("demo")}>$0 Demo</button>
+            <button type="button" className={mode === "live" ? "on" : ""} aria-pressed={mode === "live"} onClick={() => setMode("live")}>Live Mic</button>
           </div>
         </div>
       </Widget>
@@ -339,13 +200,3 @@ function formatTime(total: number): string {
   return `${minutes}:${seconds}`;
 }
 
-function liveBlocker(config: StudioConfig, route: RouteId): string {
-  if (!config.openai_configured) {
-    return "Live calls need OPENAI_API_KEY. The $0 demo runs with no keys.";
-  }
-  if (route === "raw") return "";
-  const cloud = config.krisp_backend === "cloud" && config.krisp_cloud_configured;
-  const viva = config.krisp_backend === "viva" && config.krisp_viva_configured;
-  if (cloud || viva) return "";
-  return "This route needs KRISP_BACKEND=cloud with KRISP_API_KEY, or viva with a model path. The demo still simulates it.";
-}

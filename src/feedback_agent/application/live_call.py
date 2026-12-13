@@ -54,6 +54,9 @@ class LiveFeedbackUseCase:
     def peek(self, session_id: str) -> tuple[IsolationRoute, VoicePipelineMode] | None:
         return self._open.get(session_id)
 
+    def drop_open(self) -> None:
+        self._open.clear()
+
     async def finalize(
         self,
         session_id: str,

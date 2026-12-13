@@ -29,6 +29,12 @@ class SqliteFeedbackRepository:
     async def stats(self) -> FeedbackStats:
         return await asyncio.to_thread(self._stats_sync)
 
+    async def ping(self) -> bool:
+        try:
+            return await asyncio.to_thread(self._ping_sync)
+        except (OSError, sqlite3.Error):
+            return False
+
     async def close(self) -> None:
         await asyncio.to_thread(self._checkpoint)
 
@@ -136,6 +142,11 @@ class SqliteFeedbackRepository:
             rows = connection.execute("SELECT payload FROM feedback").fetchall()
         records = [FeedbackRecord.model_validate_json(str(row["payload"])) for row in rows]
         return summarize(records)
+
+    def _ping_sync(self) -> bool:
+        with self._connect() as connection:
+            connection.execute("SELECT 1")
+        return True
 
     def _checkpoint(self) -> None:
         if not self._path.exists():

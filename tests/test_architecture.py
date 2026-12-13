@@ -44,6 +44,15 @@ FORBIDDEN = {
         "httpx",
         "yaml",
     ),
+    "feedback_agent.api": (
+        "feedback_agent.adapters",
+        "feedback_agent.bootstrap",
+        "pipecat",
+        "openai",
+        "sqlite3",
+        "httpx",
+        "yaml",
+    ),
 }
 
 

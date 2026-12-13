@@ -34,6 +34,10 @@ class AppConfig(BaseModel):
     tts_voice: str = "marin"
     realtime_model: str = "gpt-realtime-2.1"
     require_live: bool = False
+    cors_origins: tuple[str, ...] = ()
+    demo_rate_limit: int = Field(default=30, ge=0, le=10_000)
+    offer_rate_limit: int = Field(default=20, ge=0, le=10_000)
+    rate_window_seconds: float = Field(default=60.0, gt=0, le=3600)
 
     def secret(self, value: SecretStr | None) -> str:
         if value is None:
@@ -92,6 +96,10 @@ def load_config(path: Path | None = None) -> AppConfig:
             "OPENAI_REALTIME_MODEL", str(pipeline.get("realtime_model", "gpt-realtime-2.1"))
         ),
         require_live=_env("FEEDBACK_AGENT_REQUIRE_LIVE", "").lower() in {"1", "true", "yes"},
+        cors_origins=_origins(_env("FEEDBACK_AGENT_CORS_ORIGINS", "")),
+        demo_rate_limit=int(_env("FEEDBACK_AGENT_DEMO_RATE_LIMIT", "30")),
+        offer_rate_limit=int(_env("FEEDBACK_AGENT_OFFER_RATE_LIMIT", "20")),
+        rate_window_seconds=float(_env("FEEDBACK_AGENT_RATE_WINDOW_SECONDS", "60")),
     )
 
 
@@ -128,6 +136,10 @@ def _env(name: str, default: str) -> str:
     if value is None or value == "":
         return default
     return value
+
+
+def _origins(value: str) -> tuple[str, ...]:
+    return tuple(item.strip() for item in value.split(",") if item.strip())
 
 
 def _secret(name: str) -> SecretStr | None:

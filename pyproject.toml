@@ -4,7 +4,8 @@ version = "0.1.0"
 description = "Product and customer feedback voice agent with Pipecat, Krisp voice isolation, and OpenAI."
 readme = "README.md"
 requires-python = ">=3.12"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "feedback-voice-agent contributors" }]
 dependencies = [
   "pipecat-ai[openai,webrtc]==1.18.0",

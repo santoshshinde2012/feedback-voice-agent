@@ -54,7 +54,7 @@ New cleaners and new pipelines register in the composition root. Use cases do no
 | **O** Open/closed | `IsolatorRegistry` and `PipelineRegistry`. Add a factory; do not edit `DemoFeedbackUseCase` or the route handlers. |
 | **L** Liskov | `tests/test_isolator_contract.py`, `test_extractor_contract.py`, `test_pipeline_contract.py`, `test_repository_contract.py`. Every implementation of a port passes the same checks. |
 | **I** Interface segregation | `FeedbackReader` and `FeedbackWriter` are separate. `AudioIsolator`, `VoiceCleaner`, `VoicePipelineStrategy`, `FeedbackExtractor`, `SessionEventPublisher`, and `ChatClient` each do one job. |
-| **D** Dependency inversion | Use cases take ports. `tests/test_architecture.py` fails if `domain/` or `application/` import `adapters/`, `api/`, Pipecat, FastAPI, OpenAI, or SQLite. |
+| **D** Dependency inversion | Use cases take ports. `tests/test_architecture.py` fails if `domain/`, `ports/`, `application/`, or `api/` import a layer they do not own. Only `bootstrap/` wires concrete adapters. |
 
 `docs/architecture.md` draws the same split.
 
@@ -119,7 +119,7 @@ make check
 That runs:
 
 1. `ruff check` and `ruff format --check`
-2. `mypy --strict` on `src` and `tests`
+2. `mypy --strict` on `src`, `tests`, and `scripts`
 3. `pytest` — unit tests, SOLID contract tests, the import-direction test, API tests, the $0 demo across all three routes, and offline Pipecat pipeline assembly (no paid API calls)
 4. `cd web && npm test && npm run build`
 
@@ -138,6 +138,16 @@ ENV_FILE=/path/to/.env make verify-live
 ```
 
 The command never prints secret values. A provider with no key is `SKIPPED`. A failed check is `FAIL` and the process exits non-zero.
+
+## Docker
+
+The image builds the web bundle, then runs the API as a non-root user. SQLite lives on a volume. A `.env` file is optional. Inside the container the process binds `0.0.0.0` so the published port works. The browser still talks to `127.0.0.1`, and control routes still reject any other `Host`.
+
+```bash
+docker compose up --build
+```
+
+`GET /api/health` is the liveness probe. `GET /api/ready` returns 200 when SQLite answers and 503 when it does not. Responses include `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `X-Request-ID`, and `X-Response-Time-Ms`. `LOG_FORMAT=json` switches logs to one JSON object per line. Secret values are redacted in text logs, JSON logs, and error bodies. Demo starts and WebRTC offers use an in-memory sliding window and return 429 when the limit is exceeded. Set `FEEDBACK_AGENT_CORS_ORIGINS` only if a browser on another origin should call the API.
 
 | Step | Runs when |
 | --- | --- |

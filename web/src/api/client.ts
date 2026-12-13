@@ -1,49 +1,39 @@
-import type { FeedbackRecord, FeedbackStats, StudioConfig, StudioEvent } from "./types";
+import type { FeedbackRecord, FeedbackStats, StudioConfig, StudioEvent } from "../types";
+import { ApiError, requestJson } from "./http";
 
-async function readError(response: Response): Promise<string> {
-  try {
-    const body = (await response.json()) as { detail?: string };
-    return body.detail ?? response.statusText;
-  } catch {
-    return response.statusText;
-  }
+export async function fetchConfig(signal?: AbortSignal): Promise<StudioConfig> {
+  return requestJson<StudioConfig>("/api/config", { signal });
 }
 
-export async function fetchConfig(): Promise<StudioConfig> {
-  const response = await fetch("/api/config");
-  if (!response.ok) throw new Error(await readError(response));
-  return (await response.json()) as StudioConfig;
-}
-
-export async function fetchFeedback(query: {
-  route?: string;
-  pipeline?: string;
-  sentiment?: string;
-  q?: string;
-}): Promise<FeedbackRecord[]> {
+export async function fetchFeedback(
+  query: { route?: string; pipeline?: string; sentiment?: string; q?: string },
+  signal?: AbortSignal,
+): Promise<FeedbackRecord[]> {
   const params = new URLSearchParams();
   if (query.route) params.set("route", query.route);
   if (query.pipeline) params.set("pipeline", query.pipeline);
   if (query.sentiment) params.set("sentiment", query.sentiment);
   if (query.q) params.set("q", query.q);
-  const response = await fetch(`/api/feedback?${params.toString()}`);
-  if (!response.ok) throw new Error(await readError(response));
-  const body = (await response.json()) as { sessions: FeedbackRecord[] };
+  const body = await requestJson<{ sessions: FeedbackRecord[] }>(
+    `/api/feedback?${params.toString()}`,
+    { signal },
+  );
   return body.sessions;
 }
 
-export async function fetchStats(): Promise<FeedbackStats> {
-  const response = await fetch("/api/feedback/stats");
-  if (!response.ok) throw new Error(await readError(response));
-  return (await response.json()) as FeedbackStats;
+export async function fetchStats(signal?: AbortSignal): Promise<FeedbackStats> {
+  return requestJson<FeedbackStats>("/api/feedback/stats", { signal });
 }
 
-export async function startDemo(input: {
-  route: string;
-  pipeline: string;
-  paceMs: number;
-}): Promise<{ sessionId: string }> {
-  const response = await fetch("/api/demo/sessions", {
+export async function fetchRecord(sessionId: string, signal?: AbortSignal): Promise<FeedbackRecord> {
+  return requestJson<FeedbackRecord>(`/api/feedback/${sessionId}`, { signal });
+}
+
+export async function startDemo(
+  input: { route: string; pipeline: string; paceMs: number },
+  signal?: AbortSignal,
+): Promise<{ sessionId: string }> {
+  const body = await requestJson<{ session_id: string }>("/api/demo/sessions", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -52,23 +42,21 @@ export async function startDemo(input: {
       pace_ms: input.paceMs,
       wait: false,
     }),
+    signal,
   });
-  if (!response.ok) throw new Error(await readError(response));
-  const body = (await response.json()) as { session_id: string };
   return { sessionId: body.session_id };
 }
 
-export async function openLiveSession(input: {
-  route: string;
-  pipeline: string;
-}): Promise<{ sessionId: string }> {
-  const response = await fetch("/api/live/sessions", {
+export async function openLiveSession(
+  input: { route: string; pipeline: string },
+  signal?: AbortSignal,
+): Promise<{ sessionId: string }> {
+  const body = await requestJson<{ session_id: string }>("/api/live/sessions", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ route: input.route, pipeline: input.pipeline }),
+    signal,
   });
-  if (!response.ok) throw new Error(await readError(response));
-  const body = (await response.json()) as { session_id: string };
   return { sessionId: body.session_id };
 }
 
@@ -78,7 +66,9 @@ export async function streamSession(
   signal: AbortSignal,
 ): Promise<void> {
   const response = await fetch(`/api/demo/sessions/${sessionId}/events`, { signal });
-  if (!response.ok || !response.body) throw new Error(await readError(response));
+  if (!response.ok || !response.body) {
+    throw new ApiError(response.statusText, response.status);
+  }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";

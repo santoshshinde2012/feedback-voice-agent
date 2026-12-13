@@ -27,5 +27,8 @@ class MemoryFeedbackRepository:
     async def stats(self) -> FeedbackStats:
         return summarize(tuple(self._rows.values()))
 
+    async def ping(self) -> bool:
+        return True
+
     async def close(self) -> None:
         return None

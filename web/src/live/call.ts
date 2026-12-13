@@ -2,6 +2,7 @@
 
 export interface LiveCall {
   disconnect: () => Promise<void>;
+  setMicEnabled: (enabled: boolean) => void;
 }
 
 export async function startLiveCall(input: {
@@ -22,15 +23,11 @@ export async function startLiveCall(input: {
       onConnected: () => input.onState("connected"),
       onDisconnected: () => input.onState("disconnected"),
       onUserTranscript: (data: { text?: string; final?: boolean }) => {
-        if (data.final === false || !data.text) {
-          return;
-        }
+        if (data.final === false || !data.text) return;
         input.onUserText(data.text);
       },
       onBotTranscript: (data: { text?: string }) => {
-        if (data.text) {
-          input.onBotText(data.text);
-        }
+        if (data.text) input.onBotText(data.text);
       },
       onError: () => input.onState("error"),
     },
@@ -48,6 +45,10 @@ export async function startLiveCall(input: {
   return {
     disconnect: async () => {
       await client.disconnect();
+    },
+    setMicEnabled: (enabled: boolean) => {
+      const toggle = client as { enableMic?: (on: boolean) => void };
+      toggle.enableMic?.(enabled);
     },
   };
 }

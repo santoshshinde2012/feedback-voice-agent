@@ -1,5 +1,6 @@
 export type RouteId = "raw" | "krisp_isolation" | "krisp_split_path";
 export type PipelineId = "modular" | "realtime";
+export type CallState = "idle" | "connecting" | "listening" | "speaking" | "extracting" | "saved" | "error";
 
 export interface RouteInfo {
   route: RouteId;
@@ -39,6 +40,8 @@ export interface StudioConfig {
   budget: BudgetRow[];
   plans: Record<PipelineId, string[]>;
   audio_stored: boolean;
+  webrtc_ready: boolean;
+  sqlite_ready: boolean;
 }
 
 export interface TranscriptTurn {
@@ -63,6 +66,8 @@ export interface Telemetry {
   isolation_latency_ms: number;
   frames_in: number;
   frames_suppressed: number;
+  failover_to_raw: boolean;
+  failover_reason: string;
   route: RouteId;
   pipeline_mode: PipelineId;
   krisp_backend: string;
@@ -86,6 +91,13 @@ export interface FeedbackRecord {
   source: "demo" | "live";
 }
 
+export interface FeedbackStats {
+  total_calls: number;
+  average_csat: number;
+  positive_sentiment_pct: number;
+  barge_ins_prevented: number;
+}
+
 export interface StudioEvent {
   session_id: string;
   kind: string;
@@ -98,3 +110,5 @@ export interface TextSpan {
   text: string;
   kind: SpanKind;
 }
+
+export type Workspace = "studio" | "reports" | "system";

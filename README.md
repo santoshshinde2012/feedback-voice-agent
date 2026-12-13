@@ -104,7 +104,9 @@ Then:
 make live-agent
 ```
 
-`make live-agent` is the same server as `make app`, and it exits if `OPENAI_API_KEY` is missing. In the studio, **Start live WebRTC call** connects the browser with `@pipecat-ai/small-webrtc-transport` to `POST /api/webrtc/offer`. Raw live calls need only the OpenAI key. Krisp routes also need the matching backend. Setup notes for the SDK and the websocket are in `docs/live-setup.md`.
+`make live-agent` is the same server as `make app`, and it exits if `OPENAI_API_KEY` is missing. In the studio, **Start live call** connects the browser with `@pipecat-ai/small-webrtc-transport` to `POST /api/webrtc/offer`. Raw live calls need only the OpenAI key. Krisp routes also need the matching backend. If Krisp times out or is unreachable during a live call, the call continues on raw audio and the report records that failover. Setup notes for the SDK and the websocket are in `docs/live-setup.md`.
+
+The studio has three workspaces: Feedback Studio, Reports, and System. Reports can be searched and filtered by route, pipeline, sentiment, and keyword. System shows provider readiness as booleans only.
 
 Control endpoints (demo, live, WebRTC, and saved reports) accept loopback clients only, and they reject a cross-site `Origin`.
 
@@ -122,6 +124,27 @@ That runs:
 4. `cd web && npm test && npm run build`
 
 `make test` is pytest only.
+
+## Check live providers
+
+```bash
+make verify-live
+```
+
+Or point it at an env file you already have, without copying secrets into this repo:
+
+```bash
+ENV_FILE=/path/to/.env make verify-live
+```
+
+The command never prints secret values. A provider with no key is `SKIPPED`. A failed check is `FAIL` and the process exits non-zero.
+
+| Step | Runs when |
+| --- | --- |
+| OpenAI STT + LLM + TTS and the feedback extractor | `OPENAI_API_KEY` is set. Uses a short spoken clip. Saves the record in a temporary database. |
+| OpenAI Realtime session | `OPENAI_API_KEY` is set. Opens a session and closes it without generating a long reply. |
+| Krisp Cloud voice isolation | `KRISP_API_KEY` is set. Sends about three seconds of audio and checks the cleaned length. |
+| Local API and WebRTC offer | The studio is already running. Confirms health, that config contains no secret, and that an empty offer is rejected. |
 
 ## Layout
 

@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
-from feedback_agent.domain.models import FeedbackRecord
+from feedback_agent.domain.models import FeedbackFilter, FeedbackRecord, FeedbackStats
 
 
 @runtime_checkable
@@ -16,3 +16,7 @@ class FeedbackReader(Protocol):
     async def get(self, session_id: str) -> FeedbackRecord | None: ...
 
     async def list_recent(self, limit: int = 50) -> Sequence[FeedbackRecord]: ...
+
+    async def search(self, query: FeedbackFilter) -> Sequence[FeedbackRecord]: ...
+
+    async def stats(self) -> FeedbackStats: ...

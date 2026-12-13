@@ -2,7 +2,8 @@
 
 from collections.abc import Sequence
 
-from feedback_agent.domain.models import FeedbackRecord
+from feedback_agent.domain.models import FeedbackFilter, FeedbackRecord, FeedbackStats
+from feedback_agent.domain.search import record_matches, summarize
 
 
 class MemoryFeedbackRepository:
@@ -16,5 +17,15 @@ class MemoryFeedbackRepository:
         return self._rows.get(session_id)
 
     async def list_recent(self, limit: int = 50) -> Sequence[FeedbackRecord]:
-        rows = sorted(self._rows.values(), key=lambda record: record.created_at, reverse=True)
-        return rows[:limit]
+        return await self.search(FeedbackFilter(limit=limit))
+
+    async def search(self, query: FeedbackFilter) -> Sequence[FeedbackRecord]:
+        rows = [record for record in self._rows.values() if record_matches(record, query)]
+        rows.sort(key=lambda record: record.created_at, reverse=True)
+        return rows[: query.limit]
+
+    async def stats(self) -> FeedbackStats:
+        return summarize(tuple(self._rows.values()))
+
+    async def close(self) -> None:
+        return None

@@ -90,3 +90,7 @@ A `TranscriptObserver` keeps finalized text only. Input audio frames are not cop
 `DemoFeedbackUseCase` always asks the registry for `KrispBackend.DETERMINISTIC`, then walks a fixed product-feedback script. Each span becomes a PCM frame with labels (`background`, `short`, `speech`). The deterministic cleaner silences background and short frames. `hear_span` turns that into leaked words, clipped words, or a false barge-in. The scripted pipeline supplies the agent lines, including an apology after a false barge-in, so the raw route sounds different from the other two. The rule extractor writes the report. No socket is opened.
 
 `LiveFeedbackUseCase` refuses to open a session until `OPENAI_API_KEY` is set, and refuses a Krisp route until `KRISP_BACKEND` is `cloud` or `viva` with the matching credential. The Pipecat runner finalizes the same record shape.
+
+If Krisp times out or cannot be reached after the call has started, `FailoverIsolator` keeps the session on raw audio. The report stays on the route the caller picked and sets `failover_to_raw` in telemetry.
+
+HTTP errors use one envelope: `error`, `code`, `detail`, and `request_id`. Logs include the request id and never the API key or the audio bytes. SQLite runs in WAL mode with indexes on `created_at`, `route_mode`, and `sentiment`. `GET /api/feedback` filters with bound parameters.

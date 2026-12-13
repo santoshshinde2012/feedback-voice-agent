@@ -42,6 +42,8 @@ class CallTelemetry(BaseModel):
     isolation_latency_ms: float = Field(ge=0)
     frames_in: int = Field(ge=0, default=0)
     frames_suppressed: int = Field(ge=0, default=0)
+    failover_to_raw: bool = False
+    failover_reason: str = ""
     route: IsolationRoute
     pipeline_mode: VoicePipelineMode
     krisp_backend: KrispBackend
@@ -78,6 +80,29 @@ class FeedbackRecord(BaseModel):
         if actual != expected:
             raise ValueError("transcript turn indexes must be 0..n-1 in order")
         return turns
+
+
+class FeedbackFilter(BaseModel):
+    """How the reports workspace narrows the saved sessions."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    limit: int = Field(default=50, ge=1, le=200)
+    route: IsolationRoute | None = None
+    pipeline: VoicePipelineMode | None = None
+    sentiment: Sentiment | None = None
+    keyword: str = ""
+
+
+class FeedbackStats(BaseModel):
+    """Totals for the reports strip. Computed from stored text, never from audio."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    total_calls: int = Field(ge=0)
+    average_csat: float = Field(ge=0)
+    positive_sentiment_pct: float = Field(ge=0, le=100)
+    barge_ins_prevented: int = Field(ge=0)
 
 
 class SpokenSpan(BaseModel):

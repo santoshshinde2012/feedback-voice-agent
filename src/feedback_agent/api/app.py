@@ -2,29 +2,37 @@
 
 import asyncio
 import logging
+import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
+from feedback_agent.api.errors import (
+    http_exception_handler,
+    unhandled_exception_handler,
+    validation_exception_handler,
+)
 from feedback_agent.api.security import enforce_local_control
 from feedback_agent.bootstrap.config import load_config
 from feedback_agent.bootstrap.container import Container, build_container
+from feedback_agent.bootstrap.logging import configure_logging, request_id_var
 from feedback_agent.domain.catalog import (
     BUDGET_ROWS,
     PIPELINE_COMPARISON,
     ROUTE_COMPARISON,
     pipeline_stages,
 )
-from feedback_agent.domain.enums import IsolationRoute, VoicePipelineMode
+from feedback_agent.domain.enums import IsolationRoute, Sentiment, VoicePipelineMode
 from feedback_agent.domain.errors import LiveNotConfigured, NotFoundError
-from feedback_agent.domain.models import SessionEvent
+from feedback_agent.domain.models import FeedbackFilter, SessionEvent
 
 logger = logging.getLogger(__name__)
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -51,15 +59,37 @@ def create_app(container: Container | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        configure_logging()
         app.state.tasks = set()
         yield
         for task in list(app.state.tasks):
             task.cancel()
         await app.state.container.signaling.close()
+        await app.state.container.repository.close()
 
     app = FastAPI(title="Feedback voice agent", docs_url=None, redoc_url=None, lifespan=lifespan)
     app.state.container = bound
     app.state.tasks = set()
+    app.add_exception_handler(HTTPException, http_exception_handler)
+    app.add_exception_handler(RequestValidationError, validation_exception_handler)
+    app.add_exception_handler(Exception, unhandled_exception_handler)
+
+    @app.middleware("http")
+    async def request_context(request: Request, call_next: Any) -> Response:
+        incoming = request.headers.get("x-request-id", "")
+        request_id = incoming if _safe_request_id(incoming) else str(uuid.uuid4())
+        request.state.request_id = request_id
+        token = request_id_var.set(request_id)
+        started = time.perf_counter()
+        try:
+            raw = await call_next(request)
+        finally:
+            request_id_var.reset(token)
+        response = cast(Response, raw)
+        response.headers["x-request-id"] = request_id
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        logger.info("%s %s %.1fms", request.method, request.url.path, elapsed_ms)
+        return response
 
     @app.get("/api/health")
     async def health() -> dict[str, str]:
@@ -85,6 +115,8 @@ def create_app(container: Container | None = None) -> FastAPI:
                 VoicePipelineMode.REALTIME.value: list(pipeline_stages(VoicePipelineMode.REALTIME)),
             },
             "audio_stored": False,
+            "webrtc_ready": True,
+            "sqlite_ready": _sqlite_ready(cfg.sqlite_path),
         }
 
     @app.post("/api/demo/sessions")
@@ -110,8 +142,8 @@ def create_app(container: Container | None = None) -> FastAPI:
                     pace_ms=pace,
                     session_id=session_id,
                 )
-            except Exception:
-                logger.exception("demo session failed")
+            except Exception as exc:
+                logger.error("demo session failed error_type=%s", type(exc).__name__)
                 await bound.bus.publish(
                     SessionEvent(
                         session_id=session_id,
@@ -145,10 +177,33 @@ def create_app(container: Container | None = None) -> FastAPI:
 
         return StreamingResponse(generate(), media_type="text/event-stream")
 
-    @app.get("/api/feedback")
-    async def list_feedback(request: Request, limit: int = 50) -> dict[str, Any]:
+    @app.get("/api/feedback/stats")
+    async def feedback_stats(request: Request) -> dict[str, Any]:
         enforce_local_control(request)
-        records = await bound.query.list_recent(limit)
+        stats = await bound.query.stats()
+        return stats.model_dump(mode="json")
+
+    @app.get("/api/feedback")
+    async def list_feedback(
+        request: Request,
+        limit: int = 50,
+        route: str | None = None,
+        pipeline: str | None = None,
+        sentiment: str | None = None,
+        q: str = "",
+    ) -> dict[str, Any]:
+        enforce_local_control(request)
+        try:
+            query = FeedbackFilter(
+                limit=min(max(limit, 1), 200),
+                route=IsolationRoute(route) if route else None,
+                pipeline=VoicePipelineMode(pipeline) if pipeline else None,
+                sentiment=Sentiment(sentiment) if sentiment else None,
+                keyword=q[:80],
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Unknown filter.") from exc
+        records = await bound.query.search(query)
         return {"sessions": [record.model_dump(mode="json") for record in records]}
 
     @app.get("/api/feedback/{session_id}")
@@ -213,7 +268,7 @@ def create_app(container: Container | None = None) -> FastAPI:
         except HTTPException:
             raise
         except Exception as exc:
-            logger.exception("webrtc offer failed")
+            logger.error("webrtc offer failed error_type=%s", type(exc).__name__)
             raise HTTPException(status_code=400, detail="WebRTC offer was rejected.") from exc
         answer["session_id"] = session_id
         return answer
@@ -253,7 +308,15 @@ async def _run_live(
     chosen_pipeline = VoicePipelineMode(str(info.get("pipeline", pipeline.value)))
     chosen_id = str(info.get("session_id") or session_id)
     cfg = container.config
-    isolator = container.isolators.create(chosen_route, cfg.krisp_backend)
+    primary = container.isolators.create(chosen_route, cfg.krisp_backend)
+    from feedback_agent.adapters.isolators.failover import FailoverIsolator
+    from feedback_agent.adapters.isolators.raw import RawPassThroughIsolator
+
+    isolator = (
+        primary
+        if chosen_route is IsolationRoute.RAW
+        else FailoverIsolator(primary, RawPassThroughIsolator())
+    )
     try:
         await run_live_session(
             connection=connection,
@@ -270,8 +333,8 @@ async def _run_live(
             realtime_model=cfg.realtime_model,
             live=container.live,
         )
-    except Exception:
-        logger.exception("live session failed")
+    except Exception as exc:
+        logger.error("live session failed error_type=%s", type(exc).__name__)
         await container.bus.publish(
             SessionEvent(
                 session_id=chosen_id,
@@ -334,6 +397,7 @@ def _mount_studio(app: FastAPI) -> None:
     @app.get("/", response_model=None)
     @app.get("/studio", response_model=None)
     @app.get("/reports", response_model=None)
+    @app.get("/system", response_model=None)
     @app.get("/architecture", response_model=None)
     async def studio() -> FileResponse | PlainTextResponse:
         index = dist / "index.html"
@@ -343,6 +407,20 @@ def _mount_studio(app: FastAPI) -> None:
             "UI bundle missing. From the repo root run: make setup",
             status_code=503,
         )
+
+
+def _safe_request_id(value: str) -> bool:
+    if not value or len(value) > 64:
+        return False
+    return all(character.isalnum() or character in "-_" for character in value)
+
+
+def _sqlite_ready(path: Path) -> bool:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return False
+    return path.parent.is_dir()
 
 
 def _dist_dir() -> Path:

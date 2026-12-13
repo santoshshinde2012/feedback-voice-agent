@@ -101,6 +101,43 @@ class HttpxKrispCloudTransport:
             raise IsolatorUnavailable("Krisp Cloud returned a non-audio frame")
         return cleaned
 
+    async def isolate_sequence(
+        self,
+        *,
+        session_token: str,
+        hello: dict[str, object],
+        frames: list[bytes],
+    ) -> list[bytes]:
+        """One websocket for a whole clip. Each frame is exactly 30 ms."""
+        if not frames:
+            return []
+        try:
+            import websockets
+        except ImportError as exc:  # pragma: no cover - websockets ships with pipecat
+            raise IsolatorUnavailable("websockets is not installed") from exc
+        cleaned: list[bytes] = []
+        try:
+            async with websockets.connect(
+                SOCKET_URL,
+                additional_headers={"Authorization": f"api-key {session_token}"},
+                open_timeout=15,
+            ) as socket:
+                await socket.send(json.dumps(hello))
+                ready = await asyncio.wait_for(socket.recv(), timeout=15)
+                if isinstance(ready, bytes) or '"ready"' not in str(ready):
+                    raise IsolatorUnavailable("Krisp Cloud did not accept the session")
+                for frame in frames:
+                    await socket.send(frame)
+                    item = await asyncio.wait_for(socket.recv(), timeout=10)
+                    if not isinstance(item, bytes):
+                        raise IsolatorUnavailable("Krisp Cloud returned a non-audio frame")
+                    cleaned.append(item)
+        except IsolatorUnavailable:
+            raise
+        except Exception as exc:
+            raise IsolatorUnavailable("Krisp Cloud voice isolation failed") from exc
+        return cleaned
+
 
 class KrispCloudVoiceCleaner:
     """Streams PCM to Krisp Cloud and returns cleaned PCM of the same length."""
@@ -156,14 +193,31 @@ class KrispCloudVoiceCleaner:
             sample_rate=sample_rate,
             suppression_level=self._suppression_level,
         )
-        cleaned = await self._transport.isolate_frame(
-            session_token=self._token,
-            hello=hello,
-            pcm16=pcm16,
-        )
-        if len(cleaned) != len(pcm16):
+        if sample_rate not in (8000, 16000):
+            raise IsolatorUnavailable("Krisp Cloud accepts 8000 or 16000 Hz audio")
+        frame_bytes = expected_frame_bytes(sample_rate)
+        padded = pcm16 + (b"\x00" * ((-len(pcm16)) % frame_bytes))
+        chunks = [
+            padded[index : index + frame_bytes] for index in range(0, len(padded), frame_bytes)
+        ]
+        sequence = getattr(self._transport, "isolate_sequence", None)
+        if sequence is not None:
+            cleaned_chunks = await sequence(session_token=self._token, hello=hello, frames=chunks)
+        else:
+            cleaned_chunks = []
+            for chunk in chunks:
+                cleaned_chunks.append(
+                    await self._transport.isolate_frame(
+                        session_token=self._token,
+                        hello=hello,
+                        pcm16=chunk,
+                    )
+                )
+        if len(cleaned_chunks) != len(chunks) or any(
+            len(item) != frame_bytes for item in cleaned_chunks
+        ):
             raise IsolatorUnavailable("Krisp Cloud returned a different frame length")
-        return cleaned
+        return b"".join(cleaned_chunks)[: len(pcm16)]
 
 
 def expected_frame_bytes(sample_rate: int) -> int:

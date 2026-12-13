@@ -40,6 +40,8 @@ def telemetry_from_turns(
     latencies_ms: tuple[float, ...],
     frames_in: int = 0,
     frames_suppressed: int = 0,
+    failover_to_raw: bool = False,
+    failover_reason: str = "",
 ) -> CallTelemetry:
     leaked_words = 0
     for turn in turns:
@@ -57,6 +59,8 @@ def telemetry_from_turns(
         isolation_latency_ms=latency,
         frames_in=frames_in,
         frames_suppressed=frames_suppressed,
+        failover_to_raw=failover_to_raw,
+        failover_reason=failover_reason,
         route=route,
         pipeline_mode=pipeline_mode,
         krisp_backend=backend,

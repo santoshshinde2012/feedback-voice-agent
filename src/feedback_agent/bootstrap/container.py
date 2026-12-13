@@ -42,6 +42,7 @@ class Container:
     signaling: WebRTCSignaling
     rules: RuleBasedFeedbackExtractor
     live_pipelines: PipelineRegistry
+    repository: SqliteFeedbackRepository
 
 
 def _scripted(mode: VoicePipelineMode) -> Callable[[], VoicePipelineStrategy]:
@@ -128,4 +129,5 @@ def build_container(config: AppConfig) -> Container:
         signaling=WebRTCSignaling(),
         rules=rules,
         live_pipelines=live_pipelines,
+        repository=repository,
     )

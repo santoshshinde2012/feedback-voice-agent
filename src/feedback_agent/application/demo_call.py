@@ -90,7 +90,11 @@ class DemoFeedbackUseCase:
                         result,
                         agent_holding_floor=beat.agent_holding_floor,
                     )
-                    if span.background and not heard_span.audible and not heard_span.false_barge_in:
+                    if (
+                        span.background
+                        and beat.agent_holding_floor
+                        and not heard_span.false_barge_in
+                    ):
                         suppressed += 1
                     heard.append(heard_span)
                 built = turn_from_spans(

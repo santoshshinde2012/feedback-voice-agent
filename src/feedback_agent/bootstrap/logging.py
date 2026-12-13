@@ -2,6 +2,15 @@
 
 import logging
 import re
+from contextvars import ContextVar
+from typing import cast
+
+request_id_var: ContextVar[str] = ContextVar("request_id", default="-")
+
+
+class LogWithRequestId(logging.LogRecord):
+    request_id: str
+
 
 _SECRET = re.compile(
     r"(sk-[A-Za-z0-9_\-]{8,}|api-key\s+\S+|Bearer\s+\S+)",
@@ -11,6 +20,7 @@ _SECRET = re.compile(
 
 class RedactSecrets(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
+        cast("LogWithRequestId", record).request_id = request_id_var.get()
         if isinstance(record.msg, str):
             record.msg = _SECRET.sub("[redacted]", record.msg)
         if isinstance(record.args, tuple):
@@ -23,8 +33,14 @@ class RedactSecrets(logging.Filter):
 
 def configure_logging() -> None:
     root = logging.getLogger()
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
+    if not root.handlers:
+        logging.basicConfig(
+            level=logging.INFO,
+            format="%(levelname)s %(name)s request_id=%(request_id)s %(message)s",
+        )
     redact = RedactSecrets()
-    root.addFilter(redact)
+    if not any(isinstance(item, RedactSecrets) for item in root.filters):
+        root.addFilter(redact)
     for handler in root.handlers:
-        handler.addFilter(redact)
+        if not any(isinstance(item, RedactSecrets) for item in handler.filters):
+            handler.addFilter(redact)

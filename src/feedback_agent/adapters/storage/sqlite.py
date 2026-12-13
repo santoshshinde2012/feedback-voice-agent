@@ -5,7 +5,8 @@ import sqlite3
 from collections.abc import Sequence
 from pathlib import Path
 
-from feedback_agent.domain.models import FeedbackRecord
+from feedback_agent.domain.models import FeedbackFilter, FeedbackRecord, FeedbackStats
+from feedback_agent.domain.search import record_matches, summarize
 
 
 class SqliteFeedbackRepository:
@@ -20,12 +21,23 @@ class SqliteFeedbackRepository:
         return await asyncio.to_thread(self._get_sync, session_id)
 
     async def list_recent(self, limit: int = 50) -> Sequence[FeedbackRecord]:
-        return await asyncio.to_thread(self._list_sync, limit)
+        return await self.search(FeedbackFilter(limit=limit))
+
+    async def search(self, query: FeedbackFilter) -> Sequence[FeedbackRecord]:
+        return await asyncio.to_thread(self._search_sync, query)
+
+    async def stats(self) -> FeedbackStats:
+        return await asyncio.to_thread(self._stats_sync)
+
+    async def close(self) -> None:
+        await asyncio.to_thread(self._checkpoint)
 
     def _connect(self) -> sqlite3.Connection:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(self._path)
         connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA synchronous=NORMAL")
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS feedback (
@@ -39,6 +51,16 @@ class SqliteFeedbackRepository:
                 payload TEXT NOT NULL
             )
             """
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_feedback_created ON feedback(created_at DESC)"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_feedback_route ON feedback(route_mode, created_at DESC)"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_feedback_sentiment "
+            "ON feedback(sentiment, created_at DESC)"
         )
         return connection
 
@@ -83,10 +105,40 @@ class SqliteFeedbackRepository:
             return None
         return FeedbackRecord.model_validate_json(str(row["payload"]))
 
-    def _list_sync(self, limit: int) -> list[FeedbackRecord]:
+    def _search_sync(self, query: FeedbackFilter) -> list[FeedbackRecord]:
+        clauses = ["1 = 1"]
+        params: list[str] = []
+        if query.route is not None:
+            clauses.append("route_mode = ?")
+            params.append(query.route.value)
+        if query.pipeline is not None:
+            clauses.append("pipeline_mode = ?")
+            params.append(query.pipeline.value)
+        if query.sentiment is not None:
+            clauses.append("sentiment = ?")
+            params.append(query.sentiment.value)
+        sql = (
+            "SELECT payload FROM feedback WHERE "
+            + " AND ".join(clauses)
+            + " ORDER BY created_at DESC"
+        )
         with self._connect() as connection:
-            rows = connection.execute(
-                "SELECT payload FROM feedback ORDER BY created_at DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
-        return [FeedbackRecord.model_validate_json(str(row["payload"])) for row in rows]
+            rows = connection.execute(sql, params).fetchall()
+        matched: list[FeedbackRecord] = []
+        for row in rows:
+            record = FeedbackRecord.model_validate_json(str(row["payload"]))
+            if record_matches(record, query):
+                matched.append(record)
+        return matched[: query.limit]
+
+    def _stats_sync(self) -> FeedbackStats:
+        with self._connect() as connection:
+            rows = connection.execute("SELECT payload FROM feedback").fetchall()
+        records = [FeedbackRecord.model_validate_json(str(row["payload"])) for row in rows]
+        return summarize(records)
+
+    def _checkpoint(self) -> None:
+        if not self._path.exists():
+            return
+        with self._connect() as connection:
+            connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")

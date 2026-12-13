@@ -1,107 +1,166 @@
+import { AudioLines, LayoutDashboard, Menu, Waypoints, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { fetchConfig, fetchFeedback } from "./api";
-import { Architecture } from "./components/Architecture";
+import { fetchConfig, fetchFeedback, fetchStats } from "./api";
 import { Reports } from "./components/Reports";
 import { Studio } from "./components/Studio";
-import type { FeedbackRecord, PipelineId, RouteId, StudioConfig } from "./types";
-
-type View = "studio" | "reports" | "architecture";
+import { SystemView } from "./components/System";
+import type { FeedbackRecord, FeedbackStats, PipelineId, RouteId, StudioConfig, Workspace } from "./types";
 
 export function App() {
   const [config, setConfig] = useState<StudioConfig | null>(null);
   const [records, setRecords] = useState<FeedbackRecord[]>([]);
-  const [view, setView] = useState<View>(viewFromPath(window.location.pathname));
+  const [stats, setStats] = useState<FeedbackStats | null>(null);
+  const [view, setView] = useState<Workspace>(viewFromPath(window.location.pathname));
   const [error, setError] = useState("");
   const [selectedId, setSelectedId] = useState("");
   const [route, setRoute] = useState<RouteId>("krisp_split_path");
   const [pipeline, setPipeline] = useState<PipelineId>("modular");
+  const [navOpen, setNavOpen] = useState(false);
+  const [toast, setToast] = useState("");
+  const [query, setQuery] = useState({ route: "", pipeline: "", sentiment: "", q: "" });
 
   useEffect(() => {
-    void Promise.all([fetchConfig(), fetchFeedback()])
-      .then(([nextConfig, nextRecords]) => {
-        setConfig(nextConfig);
-        setRecords(nextRecords);
-        setRoute(nextConfig.default_route);
-        setPipeline(nextConfig.default_pipeline);
-        if (nextRecords[0]) {
-          setSelectedId(nextRecords[0].session_id);
-        }
-      })
-      .catch((err: unknown) => {
-        setError(err instanceof Error ? err.message : "The studio could not load.");
-      });
+    void reload().catch((err: unknown) => {
+      setError(err instanceof Error ? err.message : "The studio could not load.");
+    });
   }, []);
 
-  function show(next: View) {
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(""), 2800);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") setNavOpen(false);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  async function reload(next = query) {
+    const [nextConfig, nextRecords, nextStats] = await Promise.all([
+      fetchConfig(),
+      fetchFeedback(next),
+      fetchStats(),
+    ]);
+    setConfig(nextConfig);
+    setRecords(nextRecords);
+    setStats(nextStats);
+    setRoute((current) => current || nextConfig.default_route);
+    setPipeline((current) => current || nextConfig.default_pipeline);
+    if (!selectedId && nextRecords[0]) setSelectedId(nextRecords[0].session_id);
+  }
+
+  function show(next: Workspace) {
     setView(next);
+    setNavOpen(false);
     const path = next === "studio" ? "/" : `/${next}`;
     window.history.pushState({}, "", path);
   }
 
+  function notify(message: string) {
+    setToast(message);
+  }
+
   if (error) {
     return (
-      <main className="shell">
-        <p className="error">{error}</p>
+      <main className="boot">
+        <p className="guidance">{error}</p>
       </main>
     );
   }
   if (!config) {
     return (
-      <main className="shell">
-        <p className="status">Loading the studio…</p>
+      <main className="boot" aria-busy="true">
+        <div className="skeleton title" />
+        <div className="skeleton block" />
+        <div className="skeleton block" />
       </main>
     );
   }
 
+  const liveReady = config.openai_configured;
+
   return (
-    <div className="shell">
-      <header>
-        <div>
-          <p className="eyebrow">Product feedback voice agent</p>
-          <h1>Feedback Studio</h1>
+    <div className={navOpen ? "app nav-open" : "app"}>
+      <button
+        type="button"
+        className="menu"
+        aria-label={navOpen ? "Close navigation" : "Open navigation"}
+        aria-expanded={navOpen}
+        onClick={() => setNavOpen((open) => !open)}
+      >
+        {navOpen ? <X size={18} /> : <Menu size={18} />}
+      </button>
+      <aside className="sidebar" aria-label="Workspaces">
+        <div className="brand">
+          <span className="mark" aria-hidden="true">F</span>
+          <div>
+            <strong>Feedback</strong>
+            <p>Voice studio</p>
+          </div>
         </div>
         <nav>
-          <button type="button" className={view === "studio" ? "selected" : ""} onClick={() => show("studio")}>
-            Studio
+          <button type="button" className={view === "studio" ? "on" : ""} onClick={() => show("studio")}>
+            <AudioLines size={18} /> Studio
           </button>
-          <button type="button" className={view === "reports" ? "selected" : ""} onClick={() => show("reports")}>
-            Reports
+          <button type="button" className={view === "reports" ? "on" : ""} onClick={() => show("reports")}>
+            <LayoutDashboard size={18} /> Reports
           </button>
-          <button
-            type="button"
-            className={view === "architecture" ? "selected" : ""}
-            onClick={() => show("architecture")}
-          >
-            Architecture
+          <button type="button" className={view === "system" ? "on" : ""} onClick={() => show("system")}>
+            <Waypoints size={18} /> System
           </button>
         </nav>
-      </header>
-      {view === "studio" ? (
-        <Studio
-          config={config}
-          route={route}
-          pipeline={pipeline}
-          onRoute={setRoute}
-          onPipeline={setPipeline}
-          onSaved={(record) => {
-            setRecords((current) => [record, ...current.filter((item) => item.session_id !== record.session_id)]);
-            setSelectedId(record.session_id);
-            setRoute(record.route_mode);
-            setPipeline(record.pipeline_mode);
-          }}
-        />
+        <p className={liveReady ? "ready live" : "ready"} role="status" aria-label="System readiness">
+          <span className="dot" aria-hidden="true" />
+          {liveReady ? "Live ready" : "Demo mode"}
+        </p>
+      </aside>
+      <main>
+        {view === "studio" ? (
+          <Studio
+            config={config}
+            route={route}
+            pipeline={pipeline}
+            onRoute={setRoute}
+            onPipeline={setPipeline}
+            notify={notify}
+            onSaved={(record) => {
+              setSelectedId(record.session_id);
+              void reload();
+            }}
+          />
+        ) : null}
+        {view === "reports" ? (
+          <Reports
+            records={records}
+            stats={stats}
+            selectedId={selectedId}
+            onSelect={setSelectedId}
+            onOpenStudio={() => show("studio")}
+            notify={notify}
+            query={query}
+            onQuery={(next) => {
+              setQuery(next);
+              void reload(next);
+            }}
+          />
+        ) : null}
+        {view === "system" ? <SystemView config={config} route={route} pipeline={pipeline} /> : null}
+      </main>
+      {toast ? (
+        <div className="toast" role="status" aria-live="polite">
+          {toast}
+        </div>
       ) : null}
-      {view === "reports" ? (
-        <Reports records={records} selectedId={selectedId} onSelect={setSelectedId} />
-      ) : null}
-      {view === "architecture" ? <Architecture config={config} route={route} pipeline={pipeline} /> : null}
-      <footer>Calls keep the transcript and the feedback record. Raw audio is not stored.</footer>
     </div>
   );
 }
 
-function viewFromPath(path: string): View {
+function viewFromPath(path: string): Workspace {
   if (path.startsWith("/reports")) return "reports";
-  if (path.startsWith("/architecture")) return "architecture";
+  if (path.startsWith("/system") || path.startsWith("/architecture")) return "system";
   return "studio";
 }

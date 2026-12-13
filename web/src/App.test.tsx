@@ -12,6 +12,8 @@ const config: StudioConfig = {
   default_pipeline: "modular",
   demo_pace_ms: 0,
   audio_stored: false,
+  webrtc_ready: true,
+  sqlite_ready: true,
   routes: [
     {
       route: "raw",
@@ -57,7 +59,7 @@ const config: StudioConfig = {
       cost: "Higher than the modular pipeline",
     },
   ],
-  budget: [{ path: "$0 demo", pay: "Nothing", estimate: "$0" }],
+  budget: [],
   plans: {
     modular: ["transport.input", "stt", "llm", "tts"],
     realtime: ["transport.input", "realtime"],
@@ -69,7 +71,11 @@ beforeEach(() => {
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      const body = url.includes("/api/feedback") ? { sessions: [] } : config;
+      const body = url.includes("/api/feedback/stats")
+        ? { total_calls: 0, average_csat: 0, positive_sentiment_pct: 0, barge_ins_prevented: 0 }
+        : url.includes("/api/feedback")
+          ? { sessions: [] }
+          : config;
       return new Response(JSON.stringify(body), {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -82,12 +88,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("shows the three isolation routes and the demo call", async () => {
+it("shows the studio routes, demo call, and demo mode", async () => {
   render(<App />);
-  expect(await screen.findByRole("button", { name: /raw/i })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: /krisp split path/i })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /krisp isolation/i })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /krisp split path/i })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /run \$0 demo call/i })).toBeEnabled();
-  expect(screen.getByRole("button", { name: /start live webrtc call/i })).toBeDisabled();
+  expect(screen.getByRole("button", { name: /raw audio/i })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /start demo call/i })).toBeEnabled();
+  expect(screen.getByRole("status", { name: /system readiness/i })).toHaveTextContent(/demo mode/i);
   expect(screen.getByRole("columnheader", { name: /vad hears/i })).toBeInTheDocument();
 });

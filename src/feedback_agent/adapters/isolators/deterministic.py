@@ -16,6 +16,9 @@ class DeterministicVoiceCleaner:
     async def connect(self) -> None:
         return
 
+    async def aclose(self) -> None:
+        return
+
     async def clean(self, frame: AudioFrame) -> AudioFrame:
         return frame.model_copy(
             update={"pcm16": self._apply(frame.pcm16, frame.labels), "labels": ()}

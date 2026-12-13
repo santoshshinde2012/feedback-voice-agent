@@ -42,7 +42,7 @@ Krisp Cloud and Krisp VIVA both implement `VoiceCleaner`. The wrappers do not me
 
 A contract test builds every isolator, extractor, pipeline strategy, and repository it can construct without a paid API, then asserts the same behavior:
 
-- Isolators keep the sample rate and the sample count. Raw output matches the input. Isolation gives VAD and STT the same bytes. Split path gives STT the original bytes. Every cleaner and every isolator implements `connect`. When there is nothing to open, `connect` returns. A frame whose shape does not match the input raises `IsolatorUnavailable`.
+- Isolators keep the sample rate and the sample count. Raw output matches the input. Isolation gives VAD and STT the same bytes. Split path gives STT the original bytes. Every cleaner and every isolator implements `connect` and `aclose`. When there is nothing to open or close, they return. The live runner closes the isolator after every call, so a Krisp Cloud socket or a VIVA filter never outlives its call. A frame whose shape does not match the input raises `IsolatorUnavailable`.
 - Extractors, given one transcript that contains a score of four, a login freeze, a transfer compliment, a follow-up request, and a leaked “4821”, all return CSAT 4, product area `login`, mixed sentiment, follow-up allowed, and a summary that does not repeat the leaked number.
 - Pipeline strategies return a non-empty reply and a stage list that matches `domain/catalog.py`. Modular plans include `stt`, `llm`, and `tts`. Realtime plans include `realtime` and not those separate stages.
 - Repositories round-trip a record, list newest `created_at` first, and never persist an audio key.
@@ -71,9 +71,14 @@ Order for the realtime pipeline:
 
 `RouteAudioProcessor` calls `AudioIsolator.isolate`:
 
-- **Raw** and **split** leave the downstream frame as the original microphone audio, so STT (or the realtime model) hears the caller plus the room.
-- **Isolation** replaces that frame with the cleaned bytes, so every later stage hears the cleaned stream.
-- **Split** installs `SplitPathVADAnalyzer`, which scores the cleaned samples `RouteAudioProcessor` already produced for that input frame. Background energy that the cleaner removes does not open a turn, and Krisp is not called a second time for the same samples. The original samples still flow to STT.
+- **Raw** forwards each microphone frame at once.
+- On the Krisp routes a background worker cleans everything that arrived since its last request in one batch of whole 30 ms chunks. A cloud cleaner that answers in about a quarter of a second then adds a fixed delay instead of falling further behind with every 20 ms frame. Frames are released in order once their cleaned samples are back.
+- **Split** releases the original frame, so STT (or the realtime model) hears the caller plus the room, and publishes the cleaned copy for `SplitPathVADAnalyzer`. VAD and STT stay aligned on the same delay, and Krisp is not called a second time for the same samples.
+- **Isolation** releases the frame with the cleaned bytes in place of the original, so every later stage hears the cleaned stream.
+- A network spike that leaves the cleaner a few seconds behind releases the held frames unchanged, and cleaning resumes on the next audio. One slow reply costs a moment of raw audio, not the rest of the call.
+- If the cleaner raises, or stays stuck far behind, held frames are released unchanged and the rest of the call is raw. The report records it as a failover.
+
+Turn detection uses Pipecat's bundled Silero model, so nothing is downloaded. On the split path it scores the Krisp-cleaned copy, so background noise that Krisp removes does not open a turn.
 
 A `TranscriptObserver` keeps finalized text only. Input audio frames are not copied into the feedback record.
 
@@ -91,6 +96,6 @@ A `TranscriptObserver` keeps finalized text only. Input audio frames are not cop
 
 `LiveFeedbackUseCase` refuses to open a session until `OPENAI_API_KEY` is set, and refuses a Krisp route until `KRISP_BACKEND` is `cloud` or `viva` with the matching credential. The Pipecat runner finalizes the same record shape.
 
-If Krisp times out, cannot be reached, or returns a frame whose shape does not match the input, `FailoverIsolator` keeps the session on raw audio. The report stays on the route the caller picked and sets `failover_to_raw` in telemetry.
+If Krisp times out, cannot be reached, or returns a frame whose shape does not match the input, `FailoverIsolator` keeps the session on raw audio. Each request gets a steady-state budget plus the length of the audio it carries. The report stays on the route the caller picked and sets `failover_to_raw` in telemetry.
 
 HTTP errors use one envelope: `error`, `code`, `detail`, and `request_id`. Logs include the request id and never the API key or the audio bytes. SQLite runs in WAL mode with indexes on `created_at`, `route_mode`, and `sentiment`. `GET /api/feedback` filters with bound parameters.

@@ -59,6 +59,9 @@ class MirroredIsolator:
     async def connect(self) -> None:
         await self._cleaner.connect()
 
+    async def aclose(self) -> None:
+        await self._cleaner.aclose()
+
     def clean_for_vad(self, pcm16: bytes, sample_rate: int) -> bytes:
         # The route processor already replaced the downstream audio.
         del sample_rate
@@ -94,6 +97,9 @@ class SplitPathIsolator:
 
     async def connect(self) -> None:
         await self._cleaner.connect()
+
+    async def aclose(self) -> None:
+        await self._cleaner.aclose()
 
     def clean_for_vad(self, pcm16: bytes, sample_rate: int) -> bytes:
         cleaned = self._cleaner.clean_pcm(pcm16, sample_rate)

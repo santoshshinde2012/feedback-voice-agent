@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict
 
 from feedback_agent.adapters.pipecat_runtime.cleaned_audio import CleanedFrameShare
 from feedback_agent.adapters.pipecat_runtime.processors import RouteAudioProcessor
-from feedback_agent.adapters.pipecat_runtime.vad import EnergyVADAnalyzer, SplitPathVADAnalyzer
+from feedback_agent.adapters.pipecat_runtime.vad import SplitPathVADAnalyzer, speech_vad
 from feedback_agent.domain.catalog import pipeline_plan
 from feedback_agent.domain.enums import IsolationRoute, VoicePipelineMode
 from feedback_agent.domain.models import PipelinePlan
@@ -90,7 +90,7 @@ def build_feedback_pipeline(
     vad = (
         SplitPathVADAnalyzer(isolator, share=share)
         if route is IsolationRoute.KRISP_SPLIT_PATH
-        else EnergyVADAnalyzer()
+        else speech_vad()
     )
     context = LLMContext([{"role": "developer", "content": system_prompt}])
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(

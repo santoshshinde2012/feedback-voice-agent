@@ -1,12 +1,12 @@
 """One cleaned PCM stream shared by the route processor and split-path VAD.
 
-Split path used to clean each microphone frame in the route processor and
-then clean it again inside the VAD. The share keeps the cleaned samples
-aligned with the original bytes so the VAD can score a window without a
-second Krisp call.
+The route processor cleans audio in the background and publishes the cleaned
+samples next to the original bytes. The VAD scores a window by looking up its
+cleaned copy, waiting briefly when the cleaner is a network hop behind.
 """
 
 import threading
+import time
 
 
 class CleanedFrameShare:
@@ -14,26 +14,33 @@ class CleanedFrameShare:
 
     def __init__(self, *, max_bytes: int = 64_000) -> None:
         self._max_bytes = max_bytes
-        self._lock = threading.Lock()
+        self._ready = threading.Condition()
         self._original = bytearray()
         self._cleaned = bytearray()
 
     def publish(self, original: bytes, cleaned: bytes) -> None:
         if not original or len(original) != len(cleaned):
             return
-        with self._lock:
+        with self._ready:
             self._original.extend(original)
             self._cleaned.extend(cleaned)
             extra = len(self._original) - self._max_bytes
             if extra > 0:
                 del self._original[:extra]
                 del self._cleaned[:extra]
+            self._ready.notify_all()
 
-    def cleaned_for(self, window: bytes) -> bytes | None:
+    def cleaned_for(self, window: bytes, *, timeout_s: float = 0.0) -> bytes | None:
+        """The cleaned copy of ``window``, or None if it is not published in time."""
         if not window:
             return b""
-        with self._lock:
-            index = self._original.rfind(window)
-            if index < 0:
-                return None
-            return bytes(self._cleaned[index : index + len(window)])
+        deadline = time.monotonic() + max(timeout_s, 0.0)
+        with self._ready:
+            while True:
+                index = self._original.rfind(window)
+                if index >= 0:
+                    return bytes(self._cleaned[index : index + len(window)])
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self._ready.wait(remaining)

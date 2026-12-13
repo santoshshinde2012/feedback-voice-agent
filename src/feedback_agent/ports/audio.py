@@ -28,6 +28,10 @@ class VoiceCleaner(Protocol):
         """Synchronous tap used by the VAD thread. Same sample count as ``pcm16``."""
         ...
 
+    async def aclose(self) -> None:
+        """Release sockets or models once the call ends. A no-op is valid."""
+        ...
+
 
 class AudioIsolator(Protocol):
     """A route: raw, mirrored isolation, or split path."""
@@ -48,4 +52,8 @@ class AudioIsolator(Protocol):
 
     def clean_for_vad(self, pcm16: bytes, sample_rate: int) -> bytes:
         """PCM the turn detector should score. Split path cleans; raw does not."""
+        ...
+
+    async def aclose(self) -> None:
+        """Close the cleaner behind the route once the call ends. A no-op is valid."""
         ...

@@ -2,6 +2,8 @@
 
 from collections.abc import Awaitable, Callable
 
+import pytest
+
 from feedback_agent.adapters.isolators.deterministic import DeterministicVoiceCleaner
 from feedback_agent.adapters.isolators.raw import RawPassThroughIsolator
 from feedback_agent.adapters.isolators.routes import SplitPathIsolator
@@ -9,6 +11,7 @@ from feedback_agent.adapters.pipecat_runtime.assembly import build_feedback_pipe
 from feedback_agent.application.live_call import LiveFeedbackUseCase
 from feedback_agent.application.offers import LiveOfferService
 from feedback_agent.domain.enums import IsolationRoute, VoicePipelineMode
+from feedback_agent.domain.errors import OfferRejected
 from feedback_agent.domain.models import FeedbackRecord, SessionEvent
 
 
@@ -33,6 +36,7 @@ class _Signaling:
 
     def __init__(self, body: dict[str, object]) -> None:
         self._body = body
+        self.offers = 0
 
     async def offer(
         self,
@@ -40,6 +44,7 @@ class _Signaling:
         start: Callable[..., Awaitable[None]],
     ) -> dict[str, str]:
         del payload
+        self.offers += 1
         await start(object(), dict(self._body))
         return {"sdp": "v=0", "type": "answer"}
 
@@ -159,3 +164,33 @@ def _assert_pipeline(route: IsolationRoute, mode: VoicePipelineMode) -> None:
         assert "OpenAILLMService" in report.processor_types
         assert "OpenAIRealtimeTTSService" in report.processor_types
         assert "OpenAIRealtimeLLMService" not in report.processor_types
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"sdp": "", "type": "offer"},
+        {"sdp": "   ", "type": "offer"},
+        {"type": "offer"},
+        {"sdp": "v=0", "type": "answer"},
+        {"sdp": 7, "type": "offer"},
+    ],
+)
+async def test_malformed_offer_is_rejected_before_any_session_starts(
+    payload: dict[str, object],
+) -> None:
+    """A configured studio must not open a peer connection or pipeline for an empty offer."""
+    live = _live()
+    runner = _Runner()
+    signaling = _Signaling({})
+    service = LiveOfferService(
+        live=live,
+        signaling=signaling,
+        runner=runner,
+        default_route=IsolationRoute.RAW,
+        default_pipeline=VoicePipelineMode.MODULAR,
+    )
+    with pytest.raises(OfferRejected):
+        await service.offer(dict(payload))
+    assert signaling.offers == 0
+    assert runner.calls == []

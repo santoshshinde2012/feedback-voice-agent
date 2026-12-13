@@ -26,6 +26,7 @@ class LiveOfferService:
         self._default_pipeline = default_pipeline
 
     async def offer(self, payload: dict[str, Any]) -> dict[str, Any]:
+        _validate_offer(payload)
         request_data = _request_data(payload)
         session_id = str(request_data.get("session_id") or "")
         opened = self._live.peek(session_id) if session_id else None
@@ -72,6 +73,13 @@ class LiveOfferService:
             raise
         except Exception as exc:
             raise OfferRejected("WebRTC patch was rejected.") from exc
+
+
+def _validate_offer(payload: dict[str, Any]) -> None:
+    """Reject a malformed offer before any session, peer connection or pipeline is created."""
+    sdp = payload.get("sdp")
+    if payload.get("type") != "offer" or not isinstance(sdp, str) or not sdp.strip():
+        raise OfferRejected("A WebRTC offer needs type offer and a non-empty SDP.")
 
 
 def _resolve(

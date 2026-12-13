@@ -27,6 +27,7 @@ from feedback_agent.adapters.extractors.openai_extractor import OpenAIFeedbackEx
 from feedback_agent.adapters.isolators.krisp_cloud import KrispCloudVoiceCleaner
 from feedback_agent.adapters.openai.chat import OpenAIChatClient
 from feedback_agent.adapters.storage.sqlite import SqliteFeedbackRepository
+from feedback_agent.adapters.tls import default_ssl_context
 from feedback_agent.domain.audio import AudioFrame
 from feedback_agent.domain.enums import (
     IsolationRoute,
@@ -219,6 +220,7 @@ async def _openai_realtime(env: dict[str, str]) -> str:
         url,
         additional_headers={"Authorization": f"Bearer {key}"},
         open_timeout=15,
+        ssl=default_ssl_context(),
     ) as socket:
         raw = await asyncio.wait_for(socket.recv(), timeout=15)
     payload = json.loads(raw if isinstance(raw, str) else raw.decode())
@@ -273,7 +275,7 @@ async def _local_api(env: dict[str, str]) -> str:
 
 def _load_env(path: Path | None) -> dict[str, str]:
     if path is not None:
-        load_dotenv(path, override=False)
+        load_dotenv(path, override=True)
     else:
         load_dotenv(override=False)
     keys = (

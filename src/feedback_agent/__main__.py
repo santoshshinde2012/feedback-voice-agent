@@ -5,11 +5,13 @@ import sys
 
 import uvicorn
 
+from feedback_agent.adapters.tls import ensure_ssl_cert_file
 from feedback_agent.bootstrap.config import load_config
 from feedback_agent.bootstrap.logging import configure_logging
 
 
 def main() -> None:
+    ensure_ssl_cert_file()
     configure_logging()
     config = load_config()
     if config.require_live and not config.openai_configured:

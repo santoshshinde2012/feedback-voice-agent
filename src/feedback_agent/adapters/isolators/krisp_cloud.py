@@ -10,6 +10,7 @@ from typing import Protocol
 
 import httpx
 
+from feedback_agent.adapters.tls import default_ssl_context
 from feedback_agent.domain.audio import AudioFrame
 from feedback_agent.domain.enums import KrispBackend
 from feedback_agent.domain.errors import IsolatorUnavailable
@@ -86,6 +87,7 @@ class HttpxKrispCloudTransport:
                 SOCKET_URL,
                 additional_headers={"Authorization": f"api-key {session_token}"},
                 open_timeout=15,
+                ssl=default_ssl_context(),
             ) as socket:
                 await socket.send(json.dumps(hello))
                 ready = await socket.recv()
@@ -121,6 +123,7 @@ class HttpxKrispCloudTransport:
                 SOCKET_URL,
                 additional_headers={"Authorization": f"api-key {session_token}"},
                 open_timeout=15,
+                ssl=default_ssl_context(),
             ) as socket:
                 await socket.send(json.dumps(hello))
                 ready = await asyncio.wait_for(socket.recv(), timeout=15)

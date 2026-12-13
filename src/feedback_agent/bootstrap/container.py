@@ -19,6 +19,7 @@ from feedback_agent.adapters.pipelines.openai_strategy import OpenAIVoicePipelin
 from feedback_agent.adapters.pipelines.registry import PipelineRegistry
 from feedback_agent.adapters.pipelines.scripted import ScriptedVoicePipeline
 from feedback_agent.adapters.storage.sqlite import SqliteFeedbackRepository
+from feedback_agent.adapters.tls import ensure_ssl_cert_file
 from feedback_agent.application.demo_call import DemoFeedbackUseCase
 from feedback_agent.application.export import FeedbackExportUseCase
 from feedback_agent.application.live_call import LiveFeedbackUseCase
@@ -63,6 +64,7 @@ def _openai_pipeline(
 
 
 def build_container(config: AppConfig) -> Container:
+    ensure_ssl_cert_file()
     repository = SqliteFeedbackRepository(config.sqlite_path)
     bus = MemoryEventBus()
     rules = RuleBasedFeedbackExtractor()

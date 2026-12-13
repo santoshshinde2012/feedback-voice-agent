@@ -10,6 +10,8 @@ Voice agents break in real rooms: a bystander's voice cuts the agent off, and he
 
 ![Voice Studio walkthrough](docs/assets/demo.gif)
 
+**▶ [Watch the real live end-to-end video (`docs/assets/demo-live.mp4`)](docs/assets/demo-live.mp4).** A Live Mic call over real WebRTC, with Krisp Cloud voice isolation and OpenAI Modular answering turn by turn, then the saved 4/5 CSAT report, the Feedback Reports page, and System & Architecture.
+
 *The walkthrough plays the $0 **Noisy Café** call on the Krisp Split Path route. The live transcript and Krisp telemetry update turn by turn, the call is saved as a 4/5 CSAT report, and the Feedback Reports and System & Architecture pages show the full transcript, provider readiness, and budget.*
 
 ## What it does (in simple words)

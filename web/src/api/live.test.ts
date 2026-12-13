@@ -26,3 +26,15 @@ it("plays remote bot audio and removes the element when the call ends", () => {
   expect(document.querySelector("audio")).toBeNull();
   vi.unstubAllGlobals();
 });
+
+it("adds the agent's audio to the page body by default", () => {
+  vi.stubGlobal("MediaStream", class {
+    constructor(public tracks: MediaStreamTrack[]) {}
+  });
+  const playback = bindRemoteAudioPlayback();
+  expect(() => playback.onTrackStarted({ kind: "audio" } as MediaStreamTrack, { local: false })).not.toThrow();
+  expect(document.body.querySelectorAll("audio")).toHaveLength(1);
+  playback.stop();
+  expect(document.querySelector("audio")).toBeNull();
+  vi.unstubAllGlobals();
+});

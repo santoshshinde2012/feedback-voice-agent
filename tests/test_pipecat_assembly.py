@@ -1,6 +1,7 @@
 """Assemble both OpenAI pipelines offline. No test here opens a socket or calls a paid API."""
 
 import asyncio
+import random
 from typing import Any, cast
 
 import pytest
@@ -340,3 +341,28 @@ def _turn_detection(service: Any) -> object:
     audio = props.audio
     assert audio is not None and audio.input is not None
     return audio.input.turn_detection
+
+
+def test_catch_up_does_not_evict_windows_the_vad_still_needs() -> None:
+    """A catch-up publishes seconds of held audio at once. The VAD must still find its windows."""
+    share = CleanedFrameShare()
+    # Four seconds of 16 kHz PCM16 with no repeats, so only the first window matches.
+    held = random.Random(7).randbytes(4 * 16000 * 2)
+    share.publish(held, held)
+    window = held[:1024]
+    assert share.cleaned_for(window) == window
+
+
+async def test_missing_windows_cost_one_wait_not_one_per_window() -> None:
+    """A run of late windows once stalled turn taking for many seconds on a live call."""
+    vad = SplitPathVADAnalyzer(
+        SplitPathIsolator(_Counting()), share=CleanedFrameShare(), cleaned_wait_s=0.2
+    )
+    loop = asyncio.get_running_loop()
+    pcm = make_pcm(sample_rate=16000, speech=True, duration_ms=20)
+    started = loop.time()
+    for index in range(10):
+        window = pcm[: len(pcm) - 2 * index]
+        assert await asyncio.to_thread(vad.cleaned_window, window) == window
+    assert loop.time() - started < 1.0
+    assert vad.late_windows == 10

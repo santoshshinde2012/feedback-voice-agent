@@ -11,7 +11,9 @@ export interface RemotePlayback {
   stop: () => void;
 }
 
-export function bindRemoteAudioPlayback(root: Node = document): RemotePlayback {
+export function bindRemoteAudioPlayback(root?: Node): RemotePlayback {
+  // A document accepts only one child element, so the agent's audio goes in the body.
+  const parent = root ?? document.body;
   const elements = new Map<MediaStreamTrack, HTMLAudioElement>();
 
   function onTrackStarted(track: MediaStreamTrack, participant?: { local?: boolean }) {
@@ -23,7 +25,7 @@ export function bindRemoteAudioPlayback(root: Node = document): RemotePlayback {
     audio.hidden = true;
     const stream = new MediaStream([track]);
     audio.srcObject = stream;
-    root.appendChild(audio);
+    parent.appendChild(audio);
     elements.set(track, audio);
     try {
       void Promise.resolve(audio.play()).catch(() => undefined);

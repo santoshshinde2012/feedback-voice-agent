@@ -1,4 +1,4 @@
-import { fetchConfig, fetchSessionWhenSaved, startDemo } from "./client";
+import { fetchConfig, fetchSessionWhenSaved, savedPauses, startDemo } from "./client";
 import { ApiError } from "./http";
 
 it("turns an error envelope into ApiError and forwards the abort signal", async () => {
@@ -38,4 +38,9 @@ it("retries a session read while the report is still saving", async () => {
   expect(fetchMock).toHaveBeenCalledTimes(2);
   expect(String(fetchMock.mock.calls[0]?.[0])).toBe("/api/sessions/live-1");
   vi.unstubAllGlobals();
+});
+
+it("waits long enough for a live call's report to be extracted", () => {
+  const total = savedPauses.reduce((sum, pause) => sum + pause, 0);
+  expect(total).toBeGreaterThanOrEqual(15000);
 });

@@ -12,7 +12,10 @@ import time
 class CleanedFrameShare:
     """Recent original PCM and the cleaned PCM of the same length."""
 
-    def __init__(self, *, max_bytes: int = 64_000) -> None:
+    # Twenty seconds of 16 kHz PCM16. A catch-up publishes every held frame at once, up to
+    # three times the route backlog limit, so a smaller buffer would drop windows the VAD
+    # has not scored yet and leave it waiting on audio that will never arrive.
+    def __init__(self, *, max_bytes: int = 640_000) -> None:
         self._max_bytes = max_bytes
         self._ready = threading.Condition()
         self._original = bytearray()

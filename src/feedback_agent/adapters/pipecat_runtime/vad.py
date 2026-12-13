@@ -25,7 +25,8 @@ class SplitPathVADAnalyzer(SileroVADAnalyzer):
     releasing it downstream, so the lookup normally finds it at once. The VAD
     waits up to ``cleaned_wait_s`` as a safety margin. A window that is still
     missing is scored on the original audio and counted in ``late_windows``, so a
-    slow link never stalls turn taking.
+    slow link never stalls turn taking. After a miss the VAD stops waiting until a
+    window is found again.
     """
 
     def __init__(
@@ -34,21 +35,27 @@ class SplitPathVADAnalyzer(SileroVADAnalyzer):
         *,
         share: CleanedFrameShare | None = None,
         params: VADParams | None = None,
-        cleaned_wait_s: float = 1.5,
+        cleaned_wait_s: float = 0.5,
     ) -> None:
         super().__init__(params=params)
         self._isolator = isolator
         self._share = share
         self._cleaned_wait_s = cleaned_wait_s
         self.late_windows = 0
+        self._behind = False
 
     def cleaned_window(self, buffer: bytes) -> bytes:
         if self._share is None:
             return self._isolator.clean_for_vad(buffer, self.sample_rate or 16000)
-        cleaned = self._share.cleaned_for(buffer, timeout_s=self._cleaned_wait_s)
+        # After one missed window the next ones are scored at once, so a run of missing
+        # windows costs one wait, not one wait per 32 ms window.
+        wait_s = 0.0 if self._behind else self._cleaned_wait_s
+        cleaned = self._share.cleaned_for(buffer, timeout_s=wait_s)
         if cleaned is None:
             self.late_windows += 1
+            self._behind = True
             return buffer
+        self._behind = False
         return cleaned
 
     def voice_confidence(self, buffer: bytes) -> float:

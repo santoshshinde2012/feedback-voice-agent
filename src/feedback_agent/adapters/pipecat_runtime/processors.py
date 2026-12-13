@@ -28,8 +28,10 @@ logger = logging.getLogger(__name__)
 # Krisp Cloud works on 30 ms frames. Cleaning whole 30 ms chunks avoids padding
 # silence into the middle of the stream. Other cleaners do not mind the size.
 _CHUNK_MS = 30
-# One request carries at most this much audio, so a single request stays short.
-_MAX_BATCH_S = 1.0
+# One request carries at most this much audio. Krisp Cloud answers in about 260 ms
+# whatever the batch size, so after a slow reply the next, larger batch catches up
+# instead of falling further behind real time.
+_MAX_BATCH_S = 3.0
 # If the cleaner falls this far behind the microphone, the held frames go out raw and
 # cleaning resumes. Three times this with the cleaner still stuck, the call stays raw.
 _MAX_BACKLOG_S = 4.0

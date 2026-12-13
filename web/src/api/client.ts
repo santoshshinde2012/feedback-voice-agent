@@ -52,7 +52,9 @@ export async function fetchSession(sessionId: string, signal?: AbortSignal): Pro
   return requestJson<FeedbackRecord>(`/api/sessions/${sessionId}`, { signal });
 }
 
-const savedPauses = [0, 150, 350, 700, 1200];
+// A live call is saved after the OpenAI extractor reads the transcript, which takes a few
+// seconds. Poll for about twenty seconds before the studio gives up on the report.
+export const savedPauses = [0, 300, 600, 1000, 1500, 2000, 2500, 3000, 3000, 3000, 4000];
 
 export async function fetchSessionWhenSaved(
   sessionId: string,

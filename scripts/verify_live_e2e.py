@@ -50,6 +50,11 @@ class StepResult:
     detail: str
 
 
+def setting(env: dict[str, str], key: str, default: str) -> str:
+    """Blank entries from ``_load_env`` are missing values, not an explicit model name."""
+    return (env.get(key) or "").strip() or default
+
+
 def redact(text: str, secrets: Sequence[str]) -> str:
     cleaned = text
     for secret in secrets:
@@ -127,9 +132,9 @@ async def _openai_modular(env: dict[str, str]) -> str:
     key = env.get("OPENAI_API_KEY", "").strip()
     if not key:
         return "SKIPPED no OPENAI_API_KEY"
-    stt_model = env.get("OPENAI_STT_MODEL", "gpt-4o-mini-transcribe")
-    llm_model = env.get("OPENAI_LLM_MODEL", "gpt-4o-mini")
-    voice = env.get("OPENAI_TTS_VOICE", "alloy")
+    stt_model = setting(env, "OPENAI_STT_MODEL", "gpt-4o-mini-transcribe")
+    llm_model = setting(env, "OPENAI_LLM_MODEL", "gpt-4o-mini")
+    voice = setting(env, "OPENAI_TTS_VOICE", "alloy")
     async with httpx.AsyncClient(timeout=40.0) as client:
         speech = await client.post(
             "https://api.openai.com/v1/audio/speech",
@@ -212,7 +217,7 @@ async def _openai_realtime(env: dict[str, str]) -> str:
     key = env.get("OPENAI_API_KEY", "").strip()
     if not key:
         return "SKIPPED no OPENAI_API_KEY"
-    model = env.get("OPENAI_REALTIME_MODEL", "gpt-realtime-2.1")
+    model = setting(env, "OPENAI_REALTIME_MODEL", "gpt-realtime-2.1")
     import websockets
 
     url = f"wss://api.openai.com/v1/realtime?model={model}"
@@ -237,7 +242,10 @@ async def _krisp_cloud(env: dict[str, str]) -> str:
     if not key:
         return "SKIPPED no KRISP_API_KEY"
     pcm = tone_pcm(16000, 3.0)
-    cleaner = KrispCloudVoiceCleaner(api_key=key, model=env.get("KRISP_CLOUD_MODEL", "VIVA-tel"))
+    cleaner = KrispCloudVoiceCleaner(
+        api_key=key,
+        model=setting(env, "KRISP_CLOUD_MODEL", "VIVA-tel"),
+    )
     cleaned = await cleaner.clean(AudioFrame(pcm16=pcm, sample_rate=16000))
     if len(cleaned.pcm16) != len(pcm):
         raise RuntimeError("isolated audio length changed")

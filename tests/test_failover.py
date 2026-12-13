@@ -1,5 +1,7 @@
 """Krisp failures fall back to raw audio instead of ending the call."""
 
+import asyncio
+
 from feedback_agent.adapters.isolators.failover import FailoverIsolator
 from feedback_agent.adapters.isolators.raw import RawPassThroughIsolator
 from feedback_agent.adapters.isolators.routes import MirroredIsolator, SplitPathIsolator
@@ -11,6 +13,9 @@ from feedback_agent.domain.errors import IsolatorUnavailable
 class _Down:
     route = IsolationRoute.KRISP_SPLIT_PATH
     backend = KrispBackend.CLOUD
+
+    async def aclose(self) -> None:
+        return
 
     async def connect(self) -> None:
         return
@@ -27,6 +32,9 @@ class _Down:
 class _Slow:
     route = IsolationRoute.KRISP_ISOLATION
     backend = KrispBackend.CLOUD
+
+    async def aclose(self) -> None:
+        return
 
     async def connect(self) -> None:
         return
@@ -62,6 +70,9 @@ async def test_slow_handshake_uses_the_connect_budget_not_the_frame_timeout() ->
         def __init__(self) -> None:
             self.ready = False
             self.stall = False
+
+        async def aclose(self) -> None:
+            return
 
         async def connect(self) -> None:
             import asyncio
@@ -136,6 +147,9 @@ async def test_malformed_frame_falls_back_to_raw() -> None:
     class _OddLength:
         backend = KrispBackend.CLOUD
 
+        async def aclose(self) -> None:
+            return
+
         async def connect(self) -> None:
             return
 
@@ -169,6 +183,9 @@ async def test_value_error_from_an_isolator_falls_back_to_raw() -> None:
         route = IsolationRoute.KRISP_ISOLATION
         backend = KrispBackend.CLOUD
 
+        async def aclose(self) -> None:
+            return
+
         async def connect(self) -> None:
             return
 
@@ -199,3 +216,33 @@ def test_failover_type_is_an_isolator() -> None:
     assert isolator.backend is KrispBackend.CLOUD
     assert isolator.clean_for_vad(b"\x00\x00", 16000) == b"\x00\x00"
     assert isolator.used_fallback is True
+
+
+async def test_a_batch_gets_its_audio_length_on_top_of_the_budget() -> None:
+    """A one-second batch that takes longer than the 20 ms budget is not a failure."""
+
+    class _Steady:
+        route = IsolationRoute.KRISP_SPLIT_PATH
+        backend = KrispBackend.CLOUD
+
+        async def aclose(self) -> None:
+            return
+
+        async def connect(self) -> None:
+            return
+
+        async def isolate(self, frame: AudioFrame) -> IsolationResult:
+            await asyncio.sleep(0.2)
+            return IsolationResult(
+                vad_frame=frame, stt_frame=frame, suppressed=False, clipped=False, latency_ms=200.0
+            )
+
+        def clean_for_vad(self, pcm16: bytes, sample_rate: int) -> bytes:
+            del sample_rate
+            return pcm16
+
+    isolator = FailoverIsolator(_Steady(), RawPassThroughIsolator(), timeout_s=0.05)
+    batch = AudioFrame(pcm16=b"\x01\x00" * 16000, sample_rate=16000)
+    result = await isolator.isolate(batch)
+    assert isolator.used_fallback is False
+    assert result.latency_ms == 200.0

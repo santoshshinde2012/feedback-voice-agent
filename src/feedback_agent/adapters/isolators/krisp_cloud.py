@@ -2,8 +2,11 @@
 
 The master API key is used only to mint a short-lived session token.
 The websocket receives that token, never the master key, and never a file path.
-One socket stays open for the call. Frames are pipelined on it, and the token
-is re-minted before its 30 second TTL expires.
+One socket stays open for the call and frames are pipelined on it. The token
+only authorizes the websocket handshake: an open socket keeps working past the
+token TTL, so a fresh token is minted only when a socket is opened again.
+Reopening mid-call would stall the audio and reset the model, so it never
+happens on a timer.
 """
 
 import asyncio
@@ -82,16 +85,12 @@ class HttpxKrispCloudTransport:
         connect: Connect | None = None,
         token_fetcher: TokenFetcher | None = None,
         clock: Clock | None = None,
-        token_ttl_s: float = _TOKEN_TTL_S,
-        refresh_margin_s: float = _TOKEN_REFRESH_MARGIN_S,
     ) -> None:
         self._model = model
         self._suppression_level = suppression_level
         self._connect = connect or _open_socket
         self._token_fetcher = token_fetcher
         self._clock = clock or time.monotonic
-        self._token_ttl_s = token_ttl_s
-        self._refresh_margin_s = refresh_margin_s
         self._lock = asyncio.Lock()
         self._socket: KrispCloudSocket | None = None
         self._token: str | None = None
@@ -163,7 +162,7 @@ class HttpxKrispCloudTransport:
         hello: dict[str, object],
         frames: list[bytes],
     ) -> list[bytes]:
-        """Persistent session. Re-mints the token before the TTL and pipelines frames."""
+        """Persistent session. One token and one socket for the call; frames are pipelined."""
         if not frames:
             return []
         async with self._lock:
@@ -176,11 +175,14 @@ class HttpxKrispCloudTransport:
         async with self._lock:
             await self._drop()
 
+    @property
+    def session_age_s(self) -> float:
+        """Seconds since the open socket was authorized. 0 when no socket is open."""
+        return self._clock() - self._minted_at if self._socket is not None else 0.0
+
     def _needs_session(self, hello: dict[str, object]) -> bool:
-        if self._socket is None or self._token is None or self._hello != hello:
-            return True
-        age = self._clock() - self._minted_at
-        return age >= (self._token_ttl_s - self._refresh_margin_s)
+        """Open a socket only when none is open or the audio format changed."""
+        return self._socket is None or self._token is None or self._hello != hello
 
     async def _open(self, session_token: str, hello: dict[str, object]) -> None:
         await self._drop()
@@ -275,6 +277,14 @@ class KrispCloudVoiceCleaner:
         if opener is None:
             return
         await opener(api_key=self._api_key, hello=hello)
+
+    async def aclose(self) -> None:
+        """Close the call's websocket. Without this a finished call keeps its socket open."""
+        closer = getattr(self._transport, "aclose", None)
+        if closer is not None:
+            await closer()
+        self._token = None
+        self._token_minted_at = 0.0
 
     def attach_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         """Let the VAD thread hop back onto the loop that owns the socket."""

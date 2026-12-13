@@ -11,6 +11,9 @@ class RawPassThroughIsolator:
     async def connect(self) -> None:
         return
 
+    async def aclose(self) -> None:
+        return
+
     async def isolate(self, frame: AudioFrame) -> IsolationResult:
         return IsolationResult(
             vad_frame=frame,

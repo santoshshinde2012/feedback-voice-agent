@@ -82,3 +82,9 @@ class PipecatLiveMediaRunner:
                     payload={"message": "The live call failed before a report was saved."},
                 )
             )
+        finally:
+            # The Krisp Cloud socket and the VIVA filter belong to this call only.
+            try:
+                await isolator.aclose()
+            except Exception as exc:
+                logger.warning("isolator close failed error_type=%s", type(exc).__name__)

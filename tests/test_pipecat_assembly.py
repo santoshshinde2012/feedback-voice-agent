@@ -1,5 +1,6 @@
-"""Assemble both OpenAI pipelines offline. The test never starts a worker or a socket."""
+"""Assemble both OpenAI pipelines offline. No test here opens a socket or calls a paid API."""
 
+import asyncio
 from typing import Any, cast
 
 import pytest
@@ -12,7 +13,7 @@ from feedback_agent.adapters.isolators.raw import RawPassThroughIsolator
 from feedback_agent.adapters.isolators.routes import MirroredIsolator, SplitPathIsolator
 from feedback_agent.adapters.pipecat_runtime.assembly import build_feedback_pipeline
 from feedback_agent.adapters.pipecat_runtime.cleaned_audio import CleanedFrameShare
-from feedback_agent.adapters.pipecat_runtime.processors import RouteAudioProcessor
+from feedback_agent.adapters.pipecat_runtime.processors import RouteAudioProcessor, chunk_bytes
 from feedback_agent.adapters.pipecat_runtime.runner import _rtvi_observer
 from feedback_agent.adapters.pipecat_runtime.vad import SplitPathVADAnalyzer
 from feedback_agent.domain.audio import AudioFrame, make_pcm
@@ -70,7 +71,7 @@ def test_pipeline_assembles_without_a_paid_call(
     if route is IsolationRoute.KRISP_SPLIT_PATH:
         assert report.vad_type == "SplitPathVADAnalyzer"
     else:
-        assert report.vad_type == "EnergyVADAnalyzer"
+        assert report.vad_type == "SileroVADAnalyzer"
     assert _KEY not in " ".join(types)
     assert "RTVIProcessor" in types
 
@@ -107,45 +108,205 @@ def test_realtime_split_path_disables_server_turn_detection() -> None:
     assert _turn_detection(_realtime_service(raw_pipeline)) is None
 
 
+class _Counting:
+    """A slow cleaner that zeroes audio and counts how often it is called."""
+
+    backend = KrispBackend.CLOUD
+
+    def __init__(self, delay_s: float = 0.0) -> None:
+        self.clean_calls = 0
+        self.pcm_calls = 0
+        self.sizes: list[int] = []
+        self._delay_s = delay_s
+
+    async def aclose(self) -> None:
+        return
+
+    async def connect(self) -> None:
+        return
+
+    async def clean(self, frame: AudioFrame) -> AudioFrame:
+        self.clean_calls += 1
+        self.sizes.append(len(frame.pcm16))
+        if self._delay_s:
+            await asyncio.sleep(self._delay_s)
+        return frame.model_copy(update={"pcm16": b"\x00" * len(frame.pcm16), "labels": ()})
+
+    def clean_pcm(self, pcm16: bytes, sample_rate: int) -> bytes:
+        del sample_rate
+        self.pcm_calls += 1
+        return b"\x11" * len(pcm16)
+
+
+def _capture(processor: RouteAudioProcessor) -> list[InputAudioRawFrame]:
+    pushed: list[InputAudioRawFrame] = []
+
+    async def _push(frame: object, direction: object = FrameDirection.DOWNSTREAM) -> None:
+        del direction
+        if isinstance(frame, InputAudioRawFrame):
+            pushed.append(frame)
+
+    processor.push_frame = _push  # type: ignore[method-assign]
+    return pushed
+
+
+def _mic_frames(count: int) -> list[bytes]:
+    return [
+        make_pcm(sample_rate=16000, speech=True, duration_ms=20)[:-2] + bytes([index, 1])
+        for index in range(count)
+    ]
+
+
+async def _feed(processor: RouteAudioProcessor, frames: list[bytes]) -> None:
+    for pcm in frames:
+        await processor.process_frame(
+            InputAudioRawFrame(audio=pcm, sample_rate=16000, num_channels=1),
+            FrameDirection.DOWNSTREAM,
+        )
+
+
 async def test_split_path_reuses_the_cleaned_frame() -> None:
-    class _Counting:
-        backend = KrispBackend.CLOUD
-
-        def __init__(self) -> None:
-            self.clean_calls = 0
-            self.pcm_calls = 0
-
-        async def connect(self) -> None:
-            return
-
-        async def clean(self, frame: AudioFrame) -> AudioFrame:
-            self.clean_calls += 1
-            return frame.model_copy(update={"pcm16": b"\x00" * len(frame.pcm16), "labels": ()})
-
-        def clean_pcm(self, pcm16: bytes, sample_rate: int) -> bytes:
-            del sample_rate
-            self.pcm_calls += 1
-            return b"\x11" * len(pcm16)
-
     cleaner = _Counting()
     isolator = SplitPathIsolator(cleaner)
     share = CleanedFrameShare()
     processor = RouteAudioProcessor(isolator, share=share)
-
-    async def _push(frame: object, direction: object = FrameDirection.DOWNSTREAM) -> None:
-        del frame, direction
-
-    processor.push_frame = _push  # type: ignore[method-assign]
-    pcm = make_pcm(sample_rate=16000, speech=True, duration_ms=20)
-    await processor.process_frame(
-        InputAudioRawFrame(audio=pcm, sample_rate=16000, num_channels=1),
-        FrameDirection.DOWNSTREAM,
-    )
-    vad = SplitPathVADAnalyzer(isolator, share=share)
-    assert vad.voice_confidence(pcm) == 0.0
-    assert vad.voice_confidence(pcm[2:-2]) == 0.0
-    assert cleaner.clean_calls == 1
+    pushed = _capture(processor)
+    frames = _mic_frames(3)
+    await _feed(processor, frames)
+    for _ in range(100):
+        if len(pushed) == 3:
+            break
+        await asyncio.sleep(0.01)
+    assert [bytes(frame.audio) for frame in pushed] == frames
+    vad = SplitPathVADAnalyzer(isolator, share=share, cleaned_wait_s=2.0)
+    vad.set_sample_rate(16000)
+    window = b"".join(frames)[: vad.num_frames_required() * 2]
+    assert await asyncio.to_thread(vad.cleaned_window, window) == b"\x00" * len(window)
+    assert await asyncio.to_thread(vad.cleaned_window, frames[1][2:-2]) == b"\x00" * 636
+    assert await asyncio.to_thread(vad.voice_confidence, window) < 0.1
     assert cleaner.pcm_calls == 0
+    assert vad.late_windows == 0
+    assert all(size % chunk_bytes(16000) == 0 for size in cleaner.sizes)
+    await processor.stop_worker()
+
+
+async def test_split_path_keeps_real_time_on_a_slow_cleaner() -> None:
+    """Live Krisp Cloud answered in about 260 ms. One request per 20 ms frame fell behind."""
+    cleaner = _Counting(delay_s=0.05)
+    processor = RouteAudioProcessor(SplitPathIsolator(cleaner), share=CleanedFrameShare())
+    pushed = _capture(processor)
+    frames = _mic_frames(30)
+    for pcm in frames:
+        await _feed(processor, [pcm])
+        await asyncio.sleep(0.005)
+    for _ in range(100):
+        if len(pushed) == len(frames):
+            break
+        await asyncio.sleep(0.01)
+    # STT hears every original frame, in order, once the VAD has its cleaned copy.
+    assert [bytes(frame.audio) for frame in pushed] == frames
+    assert cleaner.clean_calls < len(frames) // 2
+    assert processor.frames_in == 30
+    assert processor.fell_back is False
+    await processor.stop_worker()
+
+
+async def test_late_cleaned_window_is_scored_on_the_original() -> None:
+    cleaner = _Counting()
+    vad = SplitPathVADAnalyzer(
+        SplitPathIsolator(cleaner), share=CleanedFrameShare(), cleaned_wait_s=0.01
+    )
+    pcm = make_pcm(sample_rate=16000, speech=True, duration_ms=20)
+    assert vad.cleaned_window(pcm) == pcm
+    assert vad.late_windows == 1
+    assert cleaner.pcm_calls == 0
+
+
+async def test_isolation_route_forwards_cleaned_frames_in_order() -> None:
+    cleaner = _Counting(delay_s=0.01)
+    processor = RouteAudioProcessor(MirroredIsolator(cleaner))
+    pushed = _capture(processor)
+    frames = _mic_frames(6)
+    await _feed(processor, frames)
+    for _ in range(100):
+        if len(pushed) == 6:
+            break
+        await asyncio.sleep(0.01)
+    assert len(pushed) == 6
+    assert all(bytes(frame.audio) == b"\x00" * len(frames[0]) for frame in pushed)
+    await processor.stop_worker()
+
+
+async def test_route_worker_failure_falls_back_to_raw_audio() -> None:
+    class _Broken(_Counting):
+        async def clean(self, frame: AudioFrame) -> AudioFrame:
+            raise RuntimeError("cleaner bug")
+
+    processor = RouteAudioProcessor(MirroredIsolator(_Broken()))
+    pushed = _capture(processor)
+    frames = _mic_frames(6)
+    await _feed(processor, frames)
+    for _ in range(100):
+        if len(pushed) == 6:
+            break
+        await asyncio.sleep(0.01)
+    await _feed(processor, frames[:1])
+    assert [bytes(frame.audio) for frame in pushed] == [*frames, frames[0]]
+    assert processor.fell_back is True
+    assert processor.fallback_reason == "error"
+    await processor.stop_worker()
+
+
+async def test_one_slow_reply_costs_a_moment_of_raw_audio_not_the_call() -> None:
+    class _SlowOnce(_Counting):
+        async def clean(self, frame: AudioFrame) -> AudioFrame:
+            if self.clean_calls == 0:
+                await asyncio.sleep(0.3)
+            return await super().clean(frame)
+
+    processor = RouteAudioProcessor(MirroredIsolator(_SlowOnce()), max_backlog_s=0.1)
+    pushed = _capture(processor)
+    frames = _mic_frames(12)
+    for pcm in frames:
+        await _feed(processor, [pcm])
+        await asyncio.sleep(0.005)
+    for _ in range(100):
+        if len(pushed) == len(frames):
+            break
+        await asyncio.sleep(0.01)
+    later = _mic_frames(3)
+    for pcm in later:
+        await _feed(processor, [pcm])
+        await asyncio.sleep(0.02)
+    for _ in range(100):
+        if len(pushed) == len(frames) + len(later):
+            break
+        await asyncio.sleep(0.01)
+    silence = b"\x00" * len(frames[0])
+    sent = [bytes(frame.audio) for frame in pushed]
+    assert processor.fell_back is False
+    assert processor.catch_ups == 1
+    assert len(sent) == len(frames) + len(later)
+    # Held frames went out unchanged; audio after the spike is cleaned again.
+    assert sent[1 : len(frames)] == frames[1:]
+    assert sent[-1] == silence
+    await processor.stop_worker()
+
+
+async def test_route_falls_back_when_the_cleaner_stays_behind() -> None:
+    class _Stuck(_Counting):
+        async def clean(self, frame: AudioFrame) -> AudioFrame:
+            await asyncio.sleep(60)
+            return frame
+
+    processor = RouteAudioProcessor(SplitPathIsolator(_Stuck()), max_backlog_s=0.1)
+    pushed = _capture(processor)
+    frames = _mic_frames(20)
+    await _feed(processor, frames)
+    assert processor.fell_back is True
+    assert processor.fallback_reason == "behind"
+    assert [bytes(frame.audio) for frame in pushed] == frames
+    await processor.stop_worker()
 
 
 def test_rtvi_processor_exposes_an_observer() -> None:

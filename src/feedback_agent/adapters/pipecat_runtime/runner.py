@@ -84,8 +84,10 @@ async def run_live_session(
             latencies_ms=(latency,) if route_processor.frames_in else (),
             frames_in=route_processor.frames_in,
             frames_suppressed=route_processor.frames_suppressed,
-            failover_to_raw=bool(getattr(isolator, "used_fallback", False)),
-            failover_reason=str(getattr(isolator, "fallback_reason", "")),
+            failover_to_raw=bool(getattr(isolator, "used_fallback", False))
+            or route_processor.fell_back,
+            failover_reason=str(getattr(isolator, "fallback_reason", ""))
+            or route_processor.fallback_reason,
         )
         await live.finalize(session_id, turns, telemetry)
 

@@ -9,15 +9,25 @@ import httpx
 import pytest
 
 from feedback_agent.adapters.events.memory_bus import MemoryEventBus
+from feedback_agent.adapters.extractors.rule_based import RuleBasedFeedbackExtractor
+from feedback_agent.adapters.isolators.deterministic import DeterministicVoiceCleaner
 from feedback_agent.adapters.isolators.failover import FailoverIsolator
-from feedback_agent.adapters.isolators.krisp_cloud import HttpxKrispCloudTransport
+from feedback_agent.adapters.isolators.krisp_cloud import (
+    HttpxKrispCloudTransport,
+    KrispCloudVoiceCleaner,
+)
 from feedback_agent.adapters.isolators.raw import RawPassThroughIsolator
+from feedback_agent.adapters.isolators.registry import IsolatorRegistry
+from feedback_agent.adapters.isolators.routes import SplitPathIsolator
+from feedback_agent.adapters.pipecat_runtime import media_runner
+from feedback_agent.adapters.storage.memory import MemoryFeedbackRepository
 from feedback_agent.adapters.storage.sqlite import SqliteFeedbackRepository, has_audio_key
 from feedback_agent.api.app import create_app
+from feedback_agent.application.live_call import LiveFeedbackUseCase
 from feedback_agent.bootstrap.config import AppConfig
 from feedback_agent.bootstrap.container import build_container
 from feedback_agent.domain.audio import AudioFrame, IsolationResult, make_pcm
-from feedback_agent.domain.enums import IsolationRoute, KrispBackend
+from feedback_agent.domain.enums import IsolationRoute, KrispBackend, VoicePipelineMode
 from feedback_agent.domain.errors import IsolatorUnavailable
 from feedback_agent.domain.models import CallTelemetry, SessionEvent, TranscriptTurn
 from tests.conftest import record_from
@@ -138,6 +148,9 @@ async def test_failover_connect_survives_a_malformed_reply() -> None:
         route = IsolationRoute.KRISP_SPLIT_PATH
         backend = KrispBackend.CLOUD
 
+        async def aclose(self) -> None:
+            return
+
         async def connect(self) -> None:
             raise ValueError("unreadable handshake")
 
@@ -154,3 +167,79 @@ async def test_failover_connect_survives_a_malformed_reply() -> None:
     frame = AudioFrame(pcm16=make_pcm(sample_rate=16000, speech=True), sample_rate=16000)
     result = await isolator.isolate(frame)
     assert result.stt_frame.pcm16 == frame.pcm16
+
+
+class _ClosingSocket:
+    def __init__(self) -> None:
+        self.closed = False
+
+    async def send(self, data: str | bytes) -> None:
+        del data
+
+    async def recv(self) -> str | bytes:
+        return '{"status": "ready"}'
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+async def test_krisp_cloud_cleaner_closes_its_socket_when_the_call_ends() -> None:
+    socket = _ClosingSocket()
+
+    async def connect(token: str) -> _ClosingSocket:
+        del token
+        return socket
+
+    async def token(api_key: str) -> str:
+        del api_key
+        return "session-token"
+
+    transport = HttpxKrispCloudTransport(
+        model="VIVA-tel", suppression_level=100.0, connect=connect, token_fetcher=token
+    )
+    cleaner = KrispCloudVoiceCleaner(api_key="master-key", transport=transport)
+    isolator = FailoverIsolator(SplitPathIsolator(cleaner), RawPassThroughIsolator())
+    await isolator.connect()
+    assert socket.closed is False
+    await isolator.aclose()
+    assert socket.closed is True
+
+
+async def test_live_runner_closes_the_isolator_after_every_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    closed: list[str] = []
+
+    class _Tracked(DeterministicVoiceCleaner):
+        async def aclose(self) -> None:
+            closed.append("closed")
+
+    async def _boom(**kwargs: object) -> None:
+        del kwargs
+        raise RuntimeError("pipeline crashed")
+
+    monkeypatch.setattr(media_runner, "run_live_session", _boom)
+    registry = IsolatorRegistry()
+    registry.register_cleaner(KrispBackend.DETERMINISTIC, _Tracked)
+    bus = MemoryEventBus()
+    runner = media_runner.PipecatLiveMediaRunner(
+        isolators=registry,
+        live=LiveFeedbackUseCase(
+            extractor=RuleBasedFeedbackExtractor(),
+            writer=MemoryFeedbackRepository(),
+            publisher=bus,
+            openai_configured=True,
+            krisp_ready=True,
+        ),
+        publisher=bus,
+        backend=KrispBackend.DETERMINISTIC,
+        api_key="",
+        stt_model="stt",
+        llm_model="llm",
+        tts_model="tts",
+        tts_voice="voice",
+        realtime_model="realtime",
+    )
+    await runner.run(object(), "call-1", IsolationRoute.KRISP_SPLIT_PATH, VoicePipelineMode.MODULAR)
+    assert closed == ["closed"]
+    assert [event.kind for event in bus.history("call-1")] == ["error"]

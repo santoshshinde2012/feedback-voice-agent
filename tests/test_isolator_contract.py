@@ -141,6 +141,9 @@ async def test_live_cleaner_reports_measured_latency_and_demo_stays_modeled() ->
     class _Slow:
         backend = KrispBackend.CLOUD
 
+        async def aclose(self) -> None:
+            return
+
         async def connect(self) -> None:
             return
 
@@ -183,6 +186,9 @@ async def test_changed_frame_shape_becomes_isolator_unavailable() -> None:
     class _OddRate:
         backend = KrispBackend.CLOUD
 
+        async def aclose(self) -> None:
+            return
+
         async def connect(self) -> None:
             return
 
@@ -195,6 +201,9 @@ async def test_changed_frame_shape_becomes_isolator_unavailable() -> None:
 
     class _OddLength:
         backend = KrispBackend.CLOUD
+
+        async def aclose(self) -> None:
+            return
 
         async def connect(self) -> None:
             return

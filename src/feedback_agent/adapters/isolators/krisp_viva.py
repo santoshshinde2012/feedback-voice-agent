@@ -5,6 +5,7 @@ Importing this module does not import ``krisp_audio``. A missing SDK raises
 """
 
 import asyncio
+import contextlib
 from typing import Protocol
 
 from feedback_agent.domain.audio import AudioFrame
@@ -51,6 +52,15 @@ class PipecatVivaEngine:
         except Exception as exc:
             raise IsolatorUnavailable("Krisp VIVA VAD tap failed") from exc
 
+    async def aclose(self) -> None:
+        """Stop the SDK filter so its model and session are released after the call."""
+        filt = self._filter
+        self._filter = None
+        self._sample_rate = None
+        if filt is not None:
+            with contextlib.suppress(Exception):
+                await filt.stop()  # type: ignore[attr-defined]
+
     async def _filter_for(self, sample_rate: int) -> object:
         if self._filter is not None and self._sample_rate == sample_rate:
             return self._filter
@@ -93,6 +103,11 @@ class KrispVivaVoiceCleaner:
 
     async def connect(self) -> None:
         return
+
+    async def aclose(self) -> None:
+        closer = getattr(self._engine, "aclose", None)
+        if closer is not None:
+            await closer()
 
     async def clean(self, frame: AudioFrame) -> AudioFrame:
         cleaned = await self._engine.clean(frame.pcm16, frame.sample_rate)

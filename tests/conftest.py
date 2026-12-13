@@ -1,4 +1,4 @@
-"""Shared fixtures. No test in this folder calls a paid API."""
+"""Shared fixtures. Only tests marked e2e call paid APIs, and pytest deselects them by default."""
 
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path

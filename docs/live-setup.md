@@ -38,7 +38,7 @@ KRISP_BACKEND=cloud
 KRISP_API_KEY=your-master-key
 ```
 
-The server mints a short-lived session token at `https://api.developers.krisp.ai/v2/sdk/tokens/session` and streams PCM to `wss://streaming.krisp.ai/voice-isolation`. The master key is only used for the token call. Frames are 30 ms of mono PCM. The cleaner rejects a response whose length does not match the input, so the VAD and STT stay aligned.
+The server mints a short-lived session token at `https://api.developers.krisp.ai/v2/sdk/tokens/session` and streams PCM to `wss://streaming.krisp.ai/voice-isolation`. The master key is only used for the token call. The token only authorizes the websocket handshake, so one socket serves the whole call and a new token is minted only if the socket has to be opened again. Frames are 30 ms of mono PCM, sent in batches so a long network round trip adds a fixed delay instead of a growing one. The cleaner rejects a response whose length does not match the input, so the VAD and STT stay aligned. The socket is closed when the call ends.
 
 ### Local VIVA
 
@@ -63,6 +63,8 @@ make live-agent
 Open `http://127.0.0.1:7865`. Choose a route and a pipeline. **Start live WebRTC call** asks the browser for the microphone and posts an SDP offer to `/api/webrtc/offer`. ICE uses a public STUN server so a laptop and the local server can connect. This is a local peer connection, not a hosted media network.
 
 When the caller hangs up, the runner reads the transcript observer and saves a feedback record. The SQLite file still has no audio column.
+
+To prove the whole path with your keys, run `make test-e2e`. It places real WebRTC calls against a server on a free port with a temporary database, and leaves any server you already run alone.
 
 ## 5. If the live button stays disabled
 

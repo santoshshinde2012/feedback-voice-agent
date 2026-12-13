@@ -100,22 +100,28 @@ async def test_three_second_clip_uses_one_socket_and_pipelines_frames() -> None:
     await transport.aclose()
 
 
-async def test_session_token_is_reminted_before_the_ttl() -> None:
+async def test_open_socket_is_kept_past_the_token_ttl() -> None:
+    """A live call checked against Krisp Cloud: reopening every 25 s stalled the audio."""
     clock = _Clock()
     transport, tokens, sockets = _transport(clock)
     hello = hello_message(model="VIVA-tel", sample_rate=16000, suppression_level=100)
     frame = b"\x20" * expected_frame_bytes(16000)
     await transport.stream_frames(api_key="master-key", hello=hello, frames=[frame])
-    clock.now = 24
-    await transport.stream_frames(api_key="master-key", hello=hello, frames=[frame])
+    for now in (24, 25, 90, 600):
+        clock.now = now
+        await transport.stream_frames(api_key="master-key", hello=hello, frames=[frame])
     assert len(tokens) == 1
     assert len(sockets) == 1
-    clock.now = 25
-    await transport.stream_frames(api_key="master-key", hello=hello, frames=[frame])
+    assert transport.session_age_s == 600
+    other = hello_message(model="VIVA-tel", sample_rate=8000, suppression_level=100)
+    await transport.stream_frames(
+        api_key="master-key", hello=other, frames=[b"\x20" * expected_frame_bytes(8000)]
+    )
     assert len(tokens) == 2
     assert len(sockets) == 2
     assert sockets[0].closed is True
     await transport.aclose()
+    assert transport.session_age_s == 0.0
 
 
 async def test_cleaner_streams_a_clip_through_one_session() -> None:

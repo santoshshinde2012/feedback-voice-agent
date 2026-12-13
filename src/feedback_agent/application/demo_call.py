@@ -4,10 +4,11 @@ import asyncio
 import uuid
 from datetime import UTC, datetime
 
-from feedback_agent.application.scenario import SCENARIO
+from feedback_agent.application.scenario import scenario_for
 from feedback_agent.application.turns import telemetry_from_turns, turn_from_spans
 from feedback_agent.domain.audio import frame_for_span
 from feedback_agent.domain.enums import (
+    DemoScenarioId,
     IsolationRoute,
     KrispBackend,
     SessionSource,
@@ -49,22 +50,29 @@ class DemoFeedbackUseCase:
         pipeline_mode: VoicePipelineMode,
         pace_ms: int = 0,
         session_id: str | None = None,
+        scenario_id: DemoScenarioId = DemoScenarioId.NOISY_CAFE,
     ) -> FeedbackRecord:
         session_id = session_id or str(uuid.uuid4())
         created_at = datetime.now(UTC).isoformat()
+        script = scenario_for(scenario_id)
         isolator = self._isolators.create(route, KrispBackend.DETERMINISTIC)
         strategy = self._pipelines.create(pipeline_mode)
         await self._publish(
             session_id,
             "status",
-            {"state": "running", "route": route.value, "pipeline": pipeline_mode.value},
+            {
+                "state": "running",
+                "route": route.value,
+                "pipeline": pipeline_mode.value,
+                "scenario_id": scenario_id.value,
+            },
         )
         turns: list[TranscriptTurn] = []
         latencies: list[float] = []
         suppressed = 0
-        for beat in SCENARIO:
+        for beat in script.beats:
             if beat.role is SpeakerRole.AGENT:
-                reply = await strategy.next_reply(turns, "")
+                reply = await strategy.next_reply(turns, beat.agent_line)
                 turns.append(
                     TranscriptTurn(
                         turn_index=len(turns),

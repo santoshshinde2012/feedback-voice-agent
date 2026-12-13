@@ -14,7 +14,13 @@ from feedback_agent.adapters.storage.memory import MemoryFeedbackRepository
 from feedback_agent.application.demo_call import DemoFeedbackUseCase
 from feedback_agent.application.export import render_markdown
 from feedback_agent.application.scenario import AGENT_REPLIES
-from feedback_agent.domain.enums import IsolationRoute, KrispBackend, VoicePipelineMode
+from feedback_agent.domain.enums import (
+    DemoScenarioId,
+    IsolationRoute,
+    KrispBackend,
+    Sentiment,
+    VoicePipelineMode,
+)
 
 
 def _use_case(bus: MemoryEventBus, store: MemoryFeedbackRepository) -> DemoFeedbackUseCase:
@@ -74,9 +80,15 @@ async def test_demo_routes(mode: VoicePipelineMode) -> None:
 
     for record in reports.values():
         assert record.csat_score == 4
+        assert record.sentiment is Sentiment.MIXED
         assert record.product_area == "login"
         assert record.follow_up_permitted is True
         assert record.telemetry.pipeline_mode is mode
+        assert record.telemetry.isolation_latency_basis == (
+            "measured" if record.route_mode is IsolationRoute.RAW else "modeled"
+        )
+        if record.route_mode is not IsolationRoute.RAW:
+            assert record.telemetry.isolation_latency_ms == 18.0
         assert "4821" not in record.summary
         saved = await store.get(record.session_id)
         assert saved == record
@@ -98,3 +110,57 @@ async def test_raw_agent_acknowledges_the_barge_in() -> None:
     )
     agent = " ".join(turn.text for turn in record.transcript if turn.role.value == "agent")
     assert "someone else in the room" in agent
+
+
+async def test_three_scenarios_are_distinct_and_keep_the_route() -> None:
+    use_case = _use_case(MemoryEventBus(), MemoryFeedbackRepository())
+    cafe = await use_case.run(
+        route=IsolationRoute.RAW,
+        pipeline_mode=VoicePipelineMode.MODULAR,
+        scenario_id=DemoScenarioId.NOISY_CAFE,
+    )
+    office_raw = await use_case.run(
+        route=IsolationRoute.RAW,
+        pipeline_mode=VoicePipelineMode.MODULAR,
+        scenario_id=DemoScenarioId.OPEN_OFFICE,
+    )
+    office_split = await use_case.run(
+        route=IsolationRoute.KRISP_SPLIT_PATH,
+        pipeline_mode=VoicePipelineMode.REALTIME,
+        scenario_id=DemoScenarioId.OPEN_OFFICE,
+    )
+    quiet = await use_case.run(
+        route=IsolationRoute.KRISP_ISOLATION,
+        pipeline_mode=VoicePipelineMode.MODULAR,
+        scenario_id=DemoScenarioId.QUIET_CHECKOUT,
+    )
+
+    assert cafe.product_area == "login"
+    assert cafe.csat_score == 4
+    assert cafe.sentiment is Sentiment.MIXED
+    assert cafe.follow_up_permitted is True
+    assert cafe.route_mode is IsolationRoute.RAW
+
+    assert office_raw.product_area == "reporting"
+    assert office_raw.csat_score == 4
+    assert office_raw.sentiment is Sentiment.POSITIVE
+    assert office_raw.follow_up_permitted is True
+    assert office_raw.telemetry.false_barge_ins >= 1
+    assert "standup" in " ".join(turn.text for turn in office_raw.transcript)
+    assert office_split.product_area == "reporting"
+    assert office_split.csat_score == 4
+    assert office_split.route_mode is IsolationRoute.KRISP_SPLIT_PATH
+    assert office_split.telemetry.false_barge_ins == 0
+    assert office_split.telemetry.leaked_background_words >= 1
+    blob = " ".join(turn.text for turn in office_split.transcript).lower()
+    assert "standup" in blob
+    assert "workspace export" in blob
+
+    assert quiet.product_area == "checkout"
+    assert quiet.csat_score == 5
+    assert quiet.sentiment is Sentiment.POSITIVE
+    assert quiet.follow_up_permitted is False
+    assert quiet.telemetry.false_barge_ins == 0
+    assert quiet.telemetry.clipped_words == 0
+    assert quiet.telemetry.leaked_background_words == 0
+    assert quiet.route_mode is IsolationRoute.KRISP_ISOLATION

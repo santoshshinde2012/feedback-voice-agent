@@ -5,6 +5,51 @@ export interface LiveCall {
   setMicEnabled: (enabled: boolean) => void;
 }
 
+export interface RemotePlayback {
+  onTrackStarted: (track: MediaStreamTrack, participant?: { local?: boolean }) => void;
+  onTrackStopped: (track: MediaStreamTrack) => void;
+  stop: () => void;
+}
+
+export function bindRemoteAudioPlayback(root: Node = document): RemotePlayback {
+  const elements = new Map<MediaStreamTrack, HTMLAudioElement>();
+
+  function onTrackStarted(track: MediaStreamTrack, participant?: { local?: boolean }) {
+    if (track.kind !== "audio" || participant?.local || elements.has(track)) return;
+    const audio = document.createElement("audio");
+    audio.autoplay = true;
+    audio.setAttribute("playsinline", "");
+    (audio as HTMLAudioElement & { playsInline: boolean }).playsInline = true;
+    audio.hidden = true;
+    const stream = new MediaStream([track]);
+    audio.srcObject = stream;
+    root.appendChild(audio);
+    elements.set(track, audio);
+    try {
+      void Promise.resolve(audio.play()).catch(() => undefined);
+    } catch {
+      // Some environments report autoplay failure by throwing instead of a rejected promise.
+    }
+  }
+
+  function release(track: MediaStreamTrack) {
+    const audio = elements.get(track);
+    if (!audio) return;
+    audio.pause();
+    audio.srcObject = null;
+    audio.remove();
+    elements.delete(track);
+  }
+
+  return {
+    onTrackStarted,
+    onTrackStopped: release,
+    stop() {
+      for (const track of [...elements.keys()]) release(track);
+    },
+  };
+}
+
 export async function startLiveCall(input: {
   sessionId: string;
   route: string;
@@ -15,6 +60,7 @@ export async function startLiveCall(input: {
 }): Promise<LiveCall> {
   const { PipecatClient } = await import("@pipecat-ai/client-js");
   const { SmallWebRTCTransport } = await import("@pipecat-ai/small-webrtc-transport");
+  const playback = bindRemoteAudioPlayback();
   const client = new PipecatClient({
     transport: new SmallWebRTCTransport(),
     enableMic: true,
@@ -22,6 +68,8 @@ export async function startLiveCall(input: {
     callbacks: {
       onConnected: () => input.onState("connected"),
       onDisconnected: () => input.onState("disconnected"),
+      onTrackStarted: playback.onTrackStarted,
+      onTrackStopped: playback.onTrackStopped,
       onUserTranscript: (data: { text?: string; final?: boolean }) => {
         if (data.final === false || !data.text) return;
         input.onUserText(data.text);
@@ -44,6 +92,7 @@ export async function startLiveCall(input: {
   });
   return {
     disconnect: async () => {
+      playback.stop();
       await client.disconnect();
     },
     setMicEnabled: (enabled: boolean) => {

@@ -52,4 +52,5 @@ it("shows the report widgets and the selected session", () => {
   expect(screen.getByRole("heading", { name: "login" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /login/i })).toHaveClass("on");
   expect(screen.getByRole("button", { name: "Reset" })).toBeEnabled();
+  expect(screen.getByRole("link", { name: /export csv/i })).toHaveAttribute("href", "/api/sessions/export.csv");
 });

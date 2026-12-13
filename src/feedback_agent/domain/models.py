@@ -1,5 +1,7 @@
 """Feedback records, transcripts, and call telemetry. Text only."""
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from feedback_agent.domain.enums import (
@@ -40,6 +42,7 @@ class CallTelemetry(BaseModel):
     agent_turns: int = Field(ge=0)
     bystander_turns: int = Field(ge=0)
     isolation_latency_ms: float = Field(ge=0)
+    isolation_latency_basis: Literal["modeled", "measured"] = "measured"
     frames_in: int = Field(ge=0, default=0)
     frames_suppressed: int = Field(ge=0, default=0)
     failover_to_raw: bool = False

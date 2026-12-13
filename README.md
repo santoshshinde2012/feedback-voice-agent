@@ -4,6 +4,8 @@
 
 A local voice agent that runs a product-feedback call, then writes a structured report. You can try the whole call for **$0**, with no API keys. When you add keys, the same studio places a live microphone call through [Pipecat](https://github.com/pipecat-ai/pipecat) WebRTC.
 
+![Voice Studio walkthrough](docs/assets/demo.gif)
+
 The caller talks about a product. The agent asks what is working, what hurts, a 1–5 score, and whether a follow-up is allowed. Background voices in the room are the hard part: they can interrupt the agent, and aggressive noise removal can clip a short answer like “Four.” This repo keeps both problems visible, and lets you switch how audio is routed.
 
 ## What you can run
@@ -77,7 +79,7 @@ make setup
 make app
 ```
 
-Open `http://127.0.0.1:7865`. The studio is a 12-column widget grid. Pick Krisp Split Path, Krisp Isolation, or Raw Mic, then Modular STT→LLM→TTS or OpenAI Realtime. Press **Run $0 Demo Call**, or a scenario chip (Noisy Café, Open Office, Quiet Checkout). The transcript highlights leaked background words, false barge-ins, and clipped words. Open **Feedback Reports** and download Markdown or JSON. A dark theme toggle sits at the bottom of the sidebar.
+Open `http://127.0.0.1:7865`. The studio is a 12-column widget grid. Pick Krisp Split Path, Krisp Isolation, or Raw Mic, then Modular STT→LLM→TTS or OpenAI Realtime. Press **Run $0 Demo Call**, or a scenario chip. **Noisy Café**, **Open Office**, and **Quiet Checkout** are three different scripts. The chip does not change the audio route you already picked. The transcript highlights leaked background words, false barge-ins, and clipped words. Open **Feedback Reports** to see the KPI strip move as those calls differ, and download Markdown, JSON, or a filtered CSV. A dark theme toggle sits at the bottom of the sidebar.
 
 You do not need a `.env` file for this path. `configs/default.yaml` already selects the deterministic cleaner and the modular pipeline.
 

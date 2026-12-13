@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { fetchRecord, openLiveSession, startDemo, streamSession } from "../api/client";
+import { fetchRecord, fetchSessionWhenSaved, openLiveSession, startDemo, streamSession } from "../api/client";
 import { startLiveCall, type LiveCall } from "../api/live";
 import type {
   CallState,
   FeedbackRecord,
   PipelineId,
   RouteId,
+  ScenarioId,
   StudioConfig,
   Telemetry,
   TranscriptTurn,
 } from "../types";
 
-const idleCounters = { leaked: 0, bargeIns: 0, clipped: 0, turns: 0, latency: 0 };
+const idleCounters = { leaked: 0, bargeIns: 0, clipped: 0, turns: 0, latency: 0, latencyBasis: "" };
 
 function aborted(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
@@ -21,18 +22,17 @@ export function useStudioCall({
   config,
   route,
   pipeline,
-  onRoute,
   onSaved,
   notify,
 }: {
   config: StudioConfig;
   route: RouteId;
   pipeline: PipelineId;
-  onRoute: (route: RouteId) => void;
   onSaved: (record: FeedbackRecord) => void;
   notify: (message: string) => void;
 }) {
-  const [mode, setMode] = useState<"demo" | "live">("demo");
+  const manualMode = useRef(false);
+  const [mode, setModeState] = useState<"demo" | "live">(() => preferredCallMode(config, route));
   const [state, setState] = useState<CallState>("idle");
   const [turns, setTurns] = useState<TranscriptTurn[]>([]);
   const [receivedAt, setReceivedAt] = useState<Record<number, string>>({});
@@ -42,7 +42,9 @@ export function useStudioCall({
   const [live, setLive] = useState<LiveCall | null>(null);
   const [guidance, setGuidance] = useState("");
   const [report, setReport] = useState<FeedbackRecord | null>(null);
+  const [scenario, setScenario] = useState<ScenarioId>("noisy_cafe");
   const abortRef = useRef<AbortController | null>(null);
+  const liveSessionRef = useRef("");
   const liveReason = liveBlocker(config, route);
   const running =
     state === "connecting" || state === "listening" || state === "speaking" || state === "extracting";
@@ -50,6 +52,16 @@ export function useStudioCall({
   useEffect(() => {
     return () => abortRef.current?.abort();
   }, []);
+
+  useEffect(() => {
+    if (manualMode.current) return;
+    setModeState(preferredCallMode(config, route));
+  }, [config, route]);
+
+  function setMode(next: "demo" | "live") {
+    manualMode.current = true;
+    setModeState(next);
+  }
 
   useEffect(() => {
     if (!running) return;
@@ -63,9 +75,9 @@ export function useStudioCall({
     setTurns((current) => [...current, turn]);
   }
 
-  async function runDemo(nextRoute?: RouteId) {
-    const chosen = nextRoute ?? route;
-    if (nextRoute) onRoute(nextRoute);
+  async function runDemo(nextScenario?: ScenarioId) {
+    const chosenScenario = nextScenario ?? scenario;
+    if (nextScenario) setScenario(nextScenario);
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -78,7 +90,7 @@ export function useStudioCall({
     setState("connecting");
     try {
       const { sessionId } = await startDemo(
-        { route: chosen, pipeline, paceMs: config.demo_pace_ms },
+        { route, pipeline, paceMs: config.demo_pace_ms, scenarioId: chosenScenario },
         controller.signal,
       );
       setState("listening");
@@ -92,13 +104,7 @@ export function useStudioCall({
           }
           if (event.kind === "telemetry") {
             const telemetry = event.payload as unknown as Telemetry;
-            setCounters({
-              leaked: telemetry.leaked_background_words,
-              bargeIns: telemetry.false_barge_ins,
-              clipped: telemetry.clipped_words,
-              turns: telemetry.caller_turns + telemetry.agent_turns + telemetry.bystander_turns,
-              latency: telemetry.isolation_latency_ms,
-            });
+            setCounters(countersFrom(telemetry));
           }
           if (event.kind === "error") {
             setState("error");
@@ -136,6 +142,7 @@ export function useStudioCall({
     setState("connecting");
     try {
       const opened = await openLiveSession({ route, pipeline });
+      liveSessionRef.current = opened.sessionId;
       const call = await startLiveCall({
         sessionId: opened.sessionId,
         route,
@@ -147,6 +154,7 @@ export function useStudioCall({
       setLive(call);
       setState("listening");
     } catch (error) {
+      liveSessionRef.current = "";
       setState("error");
       const message = error instanceof Error ? error.message : "The live call did not start.";
       setGuidance(
@@ -179,12 +187,30 @@ export function useStudioCall({
   }
 
   async function endCall() {
+    const sessionId = liveSessionRef.current;
     if (live) {
       await live.disconnect();
       setLive(null);
     }
-    setState("saved");
-    notify("Call ended");
+    if (!sessionId) {
+      setState("saved");
+      notify("Call ended");
+      return;
+    }
+    setState("extracting");
+    try {
+      const saved = await fetchSessionWhenSaved(sessionId);
+      setReport(saved);
+      setCounters(countersFrom(saved.telemetry));
+      onSaved(saved);
+      setState("saved");
+      notify("Report saved");
+    } catch {
+      setState("saved");
+      notify("Call ended");
+    } finally {
+      liveSessionRef.current = "";
+    }
   }
 
   function toggleMute() {
@@ -206,6 +232,7 @@ export function useStudioCall({
     live,
     guidance,
     report,
+    scenario,
     liveReason,
     running,
     runDemo,
@@ -213,6 +240,22 @@ export function useStudioCall({
     endCall,
     toggleMute,
   };
+}
+
+function countersFrom(telemetry: Telemetry) {
+  return {
+    leaked: telemetry.leaked_background_words,
+    bargeIns: telemetry.false_barge_ins,
+    clipped: telemetry.clipped_words,
+    turns: telemetry.caller_turns + telemetry.agent_turns + telemetry.bystander_turns,
+    latency: telemetry.isolation_latency_ms,
+    latencyBasis: telemetry.isolation_latency_basis ?? "",
+  };
+}
+
+export function preferredCallMode(config: StudioConfig, route: RouteId): "demo" | "live" {
+  if (!config.live_ready || liveBlocker(config, route)) return "demo";
+  return "live";
 }
 
 function liveBlocker(config: StudioConfig, route: RouteId): string {

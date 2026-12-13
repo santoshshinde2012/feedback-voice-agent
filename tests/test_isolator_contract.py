@@ -136,6 +136,27 @@ async def test_deterministic_routes_model_barge_in_and_clipping() -> None:
     assert kept.stt_frame.pcm16 == speech.pcm16
 
 
+async def test_live_cleaner_reports_measured_latency_and_demo_stays_modeled() -> None:
+    class _Slow:
+        backend = KrispBackend.CLOUD
+
+        async def clean(self, frame: AudioFrame) -> AudioFrame:
+            await asyncio.sleep(0.03)
+            return frame
+
+        def clean_pcm(self, pcm16: bytes, sample_rate: int) -> bytes:
+            del sample_rate
+            return pcm16
+
+    speech = frame_for_span(sample_rate=16000, speech=True, labels=("speech",))
+    modeled = await MirroredIsolator(DeterministicVoiceCleaner()).isolate(speech)
+    assert modeled.latency_ms == 18.0
+    measured = await SplitPathIsolator(_Slow()).isolate(speech)
+    assert measured.latency_ms >= 20
+    assert measured.latency_ms < 500
+    assert measured.latency_ms != 18.0
+
+
 def test_registry_accepts_a_new_cleaner_without_a_use_case_change() -> None:
     registry = IsolatorRegistry()
     registry.register_cleaner(KrispBackend.DETERMINISTIC, DeterministicVoiceCleaner)

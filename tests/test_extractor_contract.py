@@ -8,7 +8,7 @@ from feedback_agent.adapters.extractors.openai_extractor import (
     FallbackFeedbackExtractor,
     OpenAIFeedbackExtractor,
 )
-from feedback_agent.adapters.extractors.rule_based import RuleBasedFeedbackExtractor
+from feedback_agent.adapters.extractors.rule_based import RuleBasedFeedbackExtractor, _csat
 from feedback_agent.domain.enums import (
     IsolationRoute,
     KrispBackend,
@@ -77,6 +77,15 @@ async def test_extractor_contract(
     dumped = record.model_dump(mode="json")
     assert "pcm16" not in dumped
     assert "audio" not in dumped
+
+
+def test_csat_ignores_incidental_numbers() -> None:
+    assert _csat("the transfer flow is smooth.") == _csat("i have used it for three months.")
+    assert _csat("i would give it a four. i have used the app for three months.") == 4
+    assert _csat("three months later the login still freezes. four.") == 4
+    assert _csat("five.") == 5
+    assert _csat("i rate it a 5.") == 5
+    assert _csat("i would give it a 4 out of 5 after three months.") == 4
 
 
 def test_openai_prompt_tells_the_model_to_ignore_leaks() -> None:

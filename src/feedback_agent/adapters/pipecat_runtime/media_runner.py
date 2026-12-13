@@ -56,6 +56,9 @@ class PipecatLiveMediaRunner:
             if route is IsolationRoute.RAW
             else FailoverIsolator(primary, RawPassThroughIsolator())
         )
+        warm = getattr(isolator, "connect", None)
+        if warm is not None:
+            await warm()
         try:
             await run_live_session(
                 connection=cast(SmallWebRTCConnection, connection),

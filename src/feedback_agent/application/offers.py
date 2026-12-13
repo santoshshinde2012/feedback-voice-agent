@@ -26,16 +26,22 @@ class LiveOfferService:
         self._default_pipeline = default_pipeline
 
     async def offer(self, payload: dict[str, Any]) -> dict[str, Any]:
-        route, pipeline = _route(payload, self._default_route, self._default_pipeline)
-        self._live.assert_ready(route)
         request_data = _request_data(payload)
         session_id = str(request_data.get("session_id") or "")
-        if not session_id or self._live.peek(session_id) is None:
+        opened = self._live.peek(session_id) if session_id else None
+        route, pipeline = _resolve(
+            request_data,
+            opened,
+            self._default_route,
+            self._default_pipeline,
+        )
+        self._live.assert_ready(route)
+        if opened is None:
             session_id = await self._live.open(route, pipeline)
-            request_data["session_id"] = session_id
-            request_data["route"] = route.value
-            request_data["pipeline"] = pipeline.value
-            _write_request_data(payload, request_data)
+        request_data["session_id"] = session_id
+        request_data["route"] = route.value
+        request_data["pipeline"] = pipeline.value
+        _write_request_data(payload, request_data)
         chosen_id = session_id
 
         async def start(connection: object, data: object) -> None:
@@ -68,18 +74,22 @@ class LiveOfferService:
             raise OfferRejected("WebRTC patch was rejected.") from exc
 
 
-def _route(
-    payload: dict[str, Any],
+def _resolve(
+    data: dict[str, Any],
+    opened: tuple[IsolationRoute, VoicePipelineMode] | None,
     default_route: IsolationRoute,
     default_pipeline: VoicePipelineMode,
 ) -> tuple[IsolationRoute, VoicePipelineMode]:
-    data = _request_data(payload)
-    route_raw = str(data.get("route") or default_route.value)
-    pipeline_raw = str(data.get("pipeline") or default_pipeline.value)
+    """Prefer an explicit offer field, then the session opened earlier, then config."""
+    base_route, base_pipeline = opened if opened is not None else (default_route, default_pipeline)
+    route_raw = data.get("route")
+    pipeline_raw = data.get("pipeline")
     try:
-        return IsolationRoute(route_raw), VoicePipelineMode(pipeline_raw)
+        route = IsolationRoute(str(route_raw)) if route_raw else base_route
+        pipeline = VoicePipelineMode(str(pipeline_raw)) if pipeline_raw else base_pipeline
     except ValueError as exc:
         raise OfferRejected("Unknown route or pipeline.") from exc
+    return route, pipeline
 
 
 def _chosen(

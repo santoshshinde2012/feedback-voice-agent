@@ -98,6 +98,68 @@ async def test_cross_origin_control_is_rejected(api_client: AsyncClient) -> None
     assert response.status_code == 403
 
 
+async def test_scenarios_change_the_kpi_strip_and_export_as_csv(api_client: AsyncClient) -> None:
+    created = []
+    for scenario_id, route in (
+        ("noisy_cafe", "raw"),
+        ("open_office", "krisp_isolation"),
+        ("quiet_checkout", "krisp_split_path"),
+    ):
+        response = await api_client.post(
+            "/api/demo/sessions",
+            json={
+                "route": route,
+                "pipeline": "modular",
+                "scenario_id": scenario_id,
+                "pace_ms": 0,
+                "wait": True,
+            },
+        )
+        assert response.status_code == 200
+        created.append(response.json()["feedback"])
+
+    areas = {item["product_area"] for item in created}
+    scores = {item["csat_score"] for item in created}
+    sentiments = {item["sentiment"] for item in created}
+    assert areas == {"login", "reporting", "checkout"}
+    assert scores == {4, 5}
+    assert "positive" in sentiments
+    assert "mixed" in sentiments
+
+    stats = await api_client.get("/api/feedback/stats")
+    totals = stats.json()
+    assert totals["total_calls"] == 3
+    assert totals["average_csat"] == 4.33
+    assert totals["positive_sentiment_pct"] == 66.7
+    assert totals["barge_ins_prevented"] >= 1
+
+    session_id = created[0]["session_id"]
+    fetched = await api_client.get(f"/api/sessions/{session_id}")
+    assert fetched.status_code == 200
+    assert fetched.json()["session_id"] == session_id
+
+    exported = await api_client.get("/api/sessions/export.csv")
+    assert exported.status_code == 200
+    assert "text/csv" in exported.headers["content-type"]
+    assert "csat_score" in exported.text.splitlines()[0]
+    assert "login" in exported.text
+    assert "reporting" in exported.text
+    assert "checkout" in exported.text
+
+    positive = await api_client.get("/api/sessions/export.csv", params={"sentiment": "positive"})
+    assert "login" not in positive.text.split("csat_score", 1)[-1]
+    assert "checkout" in positive.text
+    assert "reporting" in positive.text
+
+
+async def test_unknown_scenario_is_rejected(api_client: AsyncClient) -> None:
+    response = await api_client.post(
+        "/api/demo/sessions",
+        json={"route": "raw", "pipeline": "modular", "scenario_id": "lobby", "wait": True},
+    )
+    assert response.status_code == 422
+
+
 async def test_missing_report_is_404(api_client: AsyncClient) -> None:
     response = await api_client.get("/api/feedback/does-not-exist")
     assert response.status_code == 404

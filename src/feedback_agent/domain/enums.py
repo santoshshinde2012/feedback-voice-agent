@@ -42,3 +42,11 @@ class Sentiment(StrEnum):
 class SessionSource(StrEnum):
     DEMO = "demo"
     LIVE = "live"
+
+
+class DemoScenarioId(StrEnum):
+    """Which $0 script to play. Independent of the audio route."""
+
+    NOISY_CAFE = "noisy_cafe"
+    OPEN_OFFICE = "open_office"
+    QUIET_CHECKOUT = "quiet_checkout"

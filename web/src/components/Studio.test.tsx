@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import type { StudioConfig } from "../types";
 import { Studio } from "./Studio";
 
@@ -33,7 +33,33 @@ it("shows the voice session controls", () => {
     />,
   );
   expect(screen.getByRole("button", { name: "Krisp Split Path" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("button", { name: "$0 Demo" })).toHaveAttribute("aria-pressed", "true");
   expect(screen.getByRole("button", { name: /run \$0 demo call/i })).toBeEnabled();
   expect(screen.getByRole("button", { name: "Noisy Café" })).toBeEnabled();
   expect(screen.getByRole("status")).toHaveTextContent("Idle");
+});
+
+it("starts in live mode when the providers are ready and keeps a manual demo choice", () => {
+  const liveConfig = {
+    ...config,
+    live_ready: true,
+    openai_configured: true,
+    krisp_backend: "cloud",
+    krisp_cloud_configured: true,
+  } satisfies StudioConfig;
+  const props = {
+    route: "krisp_split_path" as const,
+    pipeline: "realtime" as const,
+    onRoute: () => undefined,
+    onPipeline: () => undefined,
+    onSaved: () => undefined,
+    notify: () => undefined,
+  };
+  const view = render(<Studio config={liveConfig} {...props} />);
+  expect(screen.getByRole("button", { name: "Live Mic" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("button", { name: /start live call/i })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "$0 Demo" }));
+  expect(screen.getByRole("button", { name: "$0 Demo" })).toHaveAttribute("aria-pressed", "true");
+  view.rerender(<Studio config={{ ...liveConfig }} {...props} />);
+  expect(screen.getByRole("button", { name: "$0 Demo" })).toHaveAttribute("aria-pressed", "true");
 });

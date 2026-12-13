@@ -2,6 +2,7 @@
 
 from pipecat.audio.vad.vad_analyzer import VADAnalyzer, VADParams
 
+from feedback_agent.adapters.pipecat_runtime.cleaned_audio import CleanedFrameShare
 from feedback_agent.domain.audio import rms
 from feedback_agent.ports.audio import AudioIsolator
 
@@ -27,12 +28,24 @@ class EnergyVADAnalyzer(VADAnalyzer):
 class SplitPathVADAnalyzer(EnergyVADAnalyzer):
     """Run the energy gate on isolated audio while the pipeline forwards the original."""
 
-    def __init__(self, isolator: AudioIsolator, *, params: VADParams | None = None) -> None:
+    def __init__(
+        self,
+        isolator: AudioIsolator,
+        *,
+        share: CleanedFrameShare | None = None,
+        params: VADParams | None = None,
+    ) -> None:
         super().__init__(params=params)
         self._isolator = isolator
+        self._share = share
 
     def voice_confidence(self, buffer: bytes) -> float:
-        cleaned = self._isolator.clean_for_vad(buffer, self.sample_rate or 16000)
+        shared = self._share.cleaned_for(buffer) if self._share is not None else None
+        cleaned = (
+            shared
+            if shared is not None
+            else self._isolator.clean_for_vad(buffer, self.sample_rate or 16000)
+        )
         return _confidence(cleaned)
 
 

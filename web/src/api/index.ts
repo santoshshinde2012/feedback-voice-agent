@@ -4,6 +4,8 @@ export {
   fetchConfig,
   fetchFeedback,
   fetchRecord,
+  fetchSession,
+  fetchSessionWhenSaved,
   fetchStats,
   openLiveSession,
   startDemo,

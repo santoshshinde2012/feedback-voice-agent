@@ -30,7 +30,7 @@ export async function fetchRecord(sessionId: string, signal?: AbortSignal): Prom
 }
 
 export async function startDemo(
-  input: { route: string; pipeline: string; paceMs: number },
+  input: { route: string; pipeline: string; paceMs: number; scenarioId: string },
   signal?: AbortSignal,
 ): Promise<{ sessionId: string }> {
   const body = await requestJson<{ session_id: string }>("/api/demo/sessions", {
@@ -39,12 +39,41 @@ export async function startDemo(
     body: JSON.stringify({
       route: input.route,
       pipeline: input.pipeline,
+      scenario_id: input.scenarioId,
       pace_ms: input.paceMs,
       wait: false,
     }),
     signal,
   });
   return { sessionId: body.session_id };
+}
+
+export async function fetchSession(sessionId: string, signal?: AbortSignal): Promise<FeedbackRecord> {
+  return requestJson<FeedbackRecord>(`/api/sessions/${sessionId}`, { signal });
+}
+
+const savedPauses = [0, 150, 350, 700, 1200];
+
+export async function fetchSessionWhenSaved(
+  sessionId: string,
+  signal?: AbortSignal,
+  pauses: number[] = savedPauses,
+): Promise<FeedbackRecord> {
+  let lastError: unknown;
+  for (const pause of pauses) {
+    if (pause > 0) await wait(pause, signal);
+    try {
+      return await fetchSession(sessionId, signal);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) {
+        lastError = error;
+        continue;
+      }
+      throw error;
+    }
+  }
+  if (lastError instanceof Error) throw lastError;
+  throw new Error("The saved report is not ready.");
 }
 
 export async function openLiveSession(
@@ -86,6 +115,24 @@ export async function streamSession(
       if (event.kind === "done" || event.kind === "error") return;
     }
   }
+}
+
+function wait(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 export async function copyText(text: string): Promise<void> {

@@ -2,11 +2,15 @@
 
 The master API key is used only to mint a short-lived session token.
 The websocket receives that token, never the master key, and never a file path.
+One socket stays open for the call. Frames are pipelined on it, and the token
+is re-minted before its 30 second TTL expires.
 """
 
 import asyncio
 import json
-from typing import Protocol
+import time
+from collections.abc import Awaitable, Callable
+from typing import Protocol, cast
 
 import httpx
 
@@ -18,6 +22,21 @@ from feedback_agent.domain.errors import IsolatorUnavailable
 TOKEN_URL = "https://api.developers.krisp.ai/v2/sdk/tokens/session"
 SOCKET_URL = "wss://streaming.krisp.ai/voice-isolation"
 _FRAME_MS = 30
+_TOKEN_TTL_S = 30.0
+_TOKEN_REFRESH_MARGIN_S = 5.0
+
+
+class KrispCloudSocket(Protocol):
+    async def send(self, data: str | bytes) -> None: ...
+
+    async def recv(self) -> str | bytes: ...
+
+    async def close(self) -> None: ...
+
+
+Connect = Callable[[str], Awaitable[KrispCloudSocket]]
+TokenFetcher = Callable[[str], Awaitable[str]]
+Clock = Callable[[], float]
 
 
 def token_request(api_key: str) -> tuple[str, dict[str, str], dict[str, object]]:
@@ -50,13 +69,41 @@ class KrispCloudTransport(Protocol):
 
 
 class HttpxKrispCloudTransport:
-    """Production transport. Tests inject a fake instead of calling this."""
+    """One websocket for the call. Sends and receives frames at the same time.
 
-    def __init__(self, *, model: str, suppression_level: float) -> None:
+    Tests inject ``connect``, ``token_fetcher``, and ``clock`` instead of the network.
+    """
+
+    def __init__(
+        self,
+        *,
+        model: str,
+        suppression_level: float,
+        connect: Connect | None = None,
+        token_fetcher: TokenFetcher | None = None,
+        clock: Clock | None = None,
+        token_ttl_s: float = _TOKEN_TTL_S,
+        refresh_margin_s: float = _TOKEN_REFRESH_MARGIN_S,
+    ) -> None:
         self._model = model
         self._suppression_level = suppression_level
+        self._connect = connect or _open_socket
+        self._token_fetcher = token_fetcher
+        self._clock = clock or time.monotonic
+        self._token_ttl_s = token_ttl_s
+        self._refresh_margin_s = refresh_margin_s
+        self._lock = asyncio.Lock()
+        self._socket: KrispCloudSocket | None = None
+        self._token: str | None = None
+        self._minted_at = 0.0
+        self._hello: dict[str, object] | None = None
 
     async def session_token(self, api_key: str) -> str:
+        if self._token_fetcher is not None:
+            token = await self._token_fetcher(api_key)
+            if not token:
+                raise IsolatorUnavailable("Krisp Cloud returned no session token")
+            return token
         url, headers, body = token_request(api_key)
         try:
             async with httpx.AsyncClient(timeout=20.0) as client:
@@ -66,10 +113,10 @@ class HttpxKrispCloudTransport:
         except httpx.HTTPError as exc:
             raise IsolatorUnavailable("Krisp Cloud rejected the session token request") from exc
         data = payload.get("data") if isinstance(payload, dict) else None
-        token = data.get("session_key") if isinstance(data, dict) else None
-        if not isinstance(token, str) or not token:
+        minted = data.get("session_key") if isinstance(data, dict) else None
+        if not isinstance(minted, str) or not minted:
             raise IsolatorUnavailable("Krisp Cloud returned no session token")
-        return token
+        return minted
 
     async def isolate_frame(
         self,
@@ -78,30 +125,12 @@ class HttpxKrispCloudTransport:
         hello: dict[str, object],
         pcm16: bytes,
     ) -> bytes:
-        try:
-            import websockets
-        except ImportError as exc:  # pragma: no cover - websockets ships with pipecat
-            raise IsolatorUnavailable("websockets is not installed") from exc
-        try:
-            async with websockets.connect(
-                SOCKET_URL,
-                additional_headers={"Authorization": f"api-key {session_token}"},
-                open_timeout=15,
-                ssl=default_ssl_context(),
-            ) as socket:
-                await socket.send(json.dumps(hello))
-                ready = await socket.recv()
-                if isinstance(ready, bytes) or '"ready"' not in str(ready):
-                    raise IsolatorUnavailable("Krisp Cloud did not accept the session")
-                await socket.send(pcm16)
-                cleaned = await socket.recv()
-        except IsolatorUnavailable:
-            raise
-        except Exception as exc:
-            raise IsolatorUnavailable("Krisp Cloud voice isolation failed") from exc
-        if not isinstance(cleaned, bytes):
-            raise IsolatorUnavailable("Krisp Cloud returned a non-audio frame")
-        return cleaned
+        """Reuse the open socket. A new token or a new hello opens a new one."""
+        async with self._lock:
+            if self._socket is None or self._token != session_token or self._hello != hello:
+                await self._open(session_token, hello)
+            cleaned = await self._pipeline([pcm16])
+        return cleaned[0]
 
     async def isolate_sequence(
         self,
@@ -110,36 +139,101 @@ class HttpxKrispCloudTransport:
         hello: dict[str, object],
         frames: list[bytes],
     ) -> list[bytes]:
-        """One websocket for a whole clip. Each frame is exactly 30 ms."""
+        """One websocket for a clip, with send and receive overlapped."""
         if not frames:
             return []
+        async with self._lock:
+            if self._socket is None or self._token != session_token or self._hello != hello:
+                await self._open(session_token, hello)
+            return await self._pipeline(frames)
+
+    async def open_session(self, *, api_key: str, hello: dict[str, object]) -> None:
+        """Mint a token and finish the websocket hello before any audio frame."""
+        async with self._lock:
+            if self._needs_session(hello):
+                token = await self.session_token(api_key)
+                await self._open(token, hello)
+
+    async def stream_frames(
+        self,
+        *,
+        api_key: str,
+        hello: dict[str, object],
+        frames: list[bytes],
+    ) -> list[bytes]:
+        """Persistent session. Re-mints the token before the TTL and pipelines frames."""
+        if not frames:
+            return []
+        async with self._lock:
+            if self._needs_session(hello):
+                token = await self.session_token(api_key)
+                await self._open(token, hello)
+            return await self._pipeline(frames)
+
+    async def aclose(self) -> None:
+        async with self._lock:
+            await self._drop()
+
+    def _needs_session(self, hello: dict[str, object]) -> bool:
+        if self._socket is None or self._token is None or self._hello != hello:
+            return True
+        age = self._clock() - self._minted_at
+        return age >= (self._token_ttl_s - self._refresh_margin_s)
+
+    async def _open(self, session_token: str, hello: dict[str, object]) -> None:
+        await self._drop()
         try:
-            import websockets
-        except ImportError as exc:  # pragma: no cover - websockets ships with pipecat
-            raise IsolatorUnavailable("websockets is not installed") from exc
-        cleaned: list[bytes] = []
-        try:
-            async with websockets.connect(
-                SOCKET_URL,
-                additional_headers={"Authorization": f"api-key {session_token}"},
-                open_timeout=15,
-                ssl=default_ssl_context(),
-            ) as socket:
-                await socket.send(json.dumps(hello))
-                ready = await asyncio.wait_for(socket.recv(), timeout=15)
-                if isinstance(ready, bytes) or '"ready"' not in str(ready):
-                    raise IsolatorUnavailable("Krisp Cloud did not accept the session")
-                for frame in frames:
-                    await socket.send(frame)
-                    item = await asyncio.wait_for(socket.recv(), timeout=10)
-                    if not isinstance(item, bytes):
-                        raise IsolatorUnavailable("Krisp Cloud returned a non-audio frame")
-                    cleaned.append(item)
+            socket = await self._connect(session_token)
+            await socket.send(json.dumps(hello))
+            ready = await asyncio.wait_for(socket.recv(), timeout=15)
         except IsolatorUnavailable:
             raise
         except Exception as exc:
             raise IsolatorUnavailable("Krisp Cloud voice isolation failed") from exc
+        if isinstance(ready, bytes) or '"ready"' not in str(ready):
+            await _close_quietly(socket)
+            raise IsolatorUnavailable("Krisp Cloud did not accept the session")
+        self._socket = socket
+        self._token = session_token
+        self._hello = dict(hello)
+        self._minted_at = self._clock()
+
+    async def _pipeline(self, frames: list[bytes]) -> list[bytes]:
+        socket = self._socket
+        if socket is None:
+            raise IsolatorUnavailable("Krisp Cloud voice isolation failed")
+
+        async def send_all() -> None:
+            for frame in frames:
+                await socket.send(frame)
+
+        async def recv_all() -> list[bytes]:
+            cleaned: list[bytes] = []
+            for _ in frames:
+                item = await asyncio.wait_for(socket.recv(), timeout=10)
+                if not isinstance(item, bytes):
+                    raise IsolatorUnavailable("Krisp Cloud returned a non-audio frame")
+                cleaned.append(item)
+            return cleaned
+
+        try:
+            _, cleaned = await asyncio.gather(send_all(), recv_all())
+        except IsolatorUnavailable:
+            await self._drop()
+            raise
+        except Exception as exc:
+            await self._drop()
+            raise IsolatorUnavailable("Krisp Cloud voice isolation failed") from exc
         return cleaned
+
+    async def _drop(self) -> None:
+        socket = self._socket
+        self._socket = None
+        self._token = None
+        self._hello = None
+        self._minted_at = 0.0
+        if socket is not None:
+            await _close_quietly(socket)
 
 
 class KrispCloudVoiceCleaner:
@@ -165,7 +259,20 @@ class KrispCloudVoiceCleaner:
             suppression_level=suppression_level,
         )
         self._token: str | None = None
+        self._token_minted_at = 0.0
         self._loop: asyncio.AbstractEventLoop | None = None
+
+    async def connect(self) -> None:
+        """Warm the Cloud socket. The first live frame then only sends audio."""
+        hello = hello_message(
+            model=self._model,
+            sample_rate=16000,
+            suppression_level=self._suppression_level,
+        )
+        opener = getattr(self._transport, "open_session", None)
+        if opener is None:
+            return
+        await opener(api_key=self._api_key, hello=hello)
 
     def attach_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         """Let the VAD thread hop back onto the loop that owns the socket."""
@@ -189,8 +296,6 @@ class KrispCloudVoiceCleaner:
     async def _isolate(self, pcm16: bytes, sample_rate: int) -> bytes:
         if not pcm16:
             return pcm16
-        if self._token is None:
-            self._token = await self._transport.session_token(self._api_key)
         hello = hello_message(
             model=self._model,
             sample_rate=sample_rate,
@@ -203,19 +308,28 @@ class KrispCloudVoiceCleaner:
         chunks = [
             padded[index : index + frame_bytes] for index in range(0, len(padded), frame_bytes)
         ]
-        sequence = getattr(self._transport, "isolate_sequence", None)
-        if sequence is not None:
-            cleaned_chunks = await sequence(session_token=self._token, hello=hello, frames=chunks)
+        stream = getattr(self._transport, "stream_frames", None)
+        if stream is not None:
+            cleaned_chunks = await stream(api_key=self._api_key, hello=hello, frames=chunks)
         else:
-            cleaned_chunks = []
-            for chunk in chunks:
-                cleaned_chunks.append(
-                    await self._transport.isolate_frame(
-                        session_token=self._token,
-                        hello=hello,
-                        pcm16=chunk,
-                    )
+            if self._token is None or _token_is_stale(self._token_minted_at):
+                self._token = await self._transport.session_token(self._api_key)
+                self._token_minted_at = time.monotonic()
+            sequence = getattr(self._transport, "isolate_sequence", None)
+            if sequence is not None:
+                cleaned_chunks = await sequence(
+                    session_token=self._token, hello=hello, frames=chunks
                 )
+            else:
+                cleaned_chunks = []
+                for chunk in chunks:
+                    cleaned_chunks.append(
+                        await self._transport.isolate_frame(
+                            session_token=self._token,
+                            hello=hello,
+                            pcm16=chunk,
+                        )
+                    )
         if len(cleaned_chunks) != len(chunks) or any(
             len(item) != frame_bytes for item in cleaned_chunks
         ):
@@ -226,3 +340,31 @@ class KrispCloudVoiceCleaner:
 def expected_frame_bytes(sample_rate: int) -> int:
     """Krisp Cloud expects 30 ms frames. Exposed for live setup and tests."""
     return sample_rate * _FRAME_MS // 1000 * 2
+
+
+def _token_is_stale(minted_at: float, *, now: float | None = None) -> bool:
+    if minted_at <= 0:
+        return True
+    age = (time.monotonic() if now is None else now) - minted_at
+    return age >= (_TOKEN_TTL_S - _TOKEN_REFRESH_MARGIN_S)
+
+
+async def _open_socket(session_token: str) -> KrispCloudSocket:
+    try:
+        import websockets
+    except ImportError as exc:  # pragma: no cover - websockets ships with pipecat
+        raise IsolatorUnavailable("websockets is not installed") from exc
+    socket = await websockets.connect(
+        SOCKET_URL,
+        additional_headers={"Authorization": f"api-key {session_token}"},
+        open_timeout=15,
+        ssl=default_ssl_context(),
+    )
+    return cast(KrispCloudSocket, socket)
+
+
+async def _close_quietly(socket: KrispCloudSocket) -> None:
+    try:
+        await socket.close()
+    except Exception:
+        return

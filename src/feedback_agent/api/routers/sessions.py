@@ -82,17 +82,20 @@ def sessions_router(services: StudioServices, demo_limit: SlidingWindowLimiter) 
         queue = services.events.subscribe(session_id)
 
         async def generate() -> AsyncIterator[str]:
-            while True:
-                if await request.is_disconnected():
-                    break
-                try:
-                    event = await asyncio.wait_for(queue.get(), timeout=15.0)
-                except TimeoutError:
-                    yield ": keep-alive\n\n"
-                    continue
-                yield f"event: {event.kind}\ndata: {event.model_dump_json()}\n\n"
-                if event.kind in {"done", "error"}:
-                    break
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    try:
+                        event = await asyncio.wait_for(queue.get(), timeout=15.0)
+                    except TimeoutError:
+                        yield ": keep-alive\n\n"
+                        continue
+                    yield f"event: {event.kind}\ndata: {event.model_dump_json()}\n\n"
+                    if event.kind in {"done", "error"}:
+                        break
+            finally:
+                services.events.unsubscribe(session_id, queue)
 
         return StreamingResponse(generate(), media_type="text/event-stream")
 

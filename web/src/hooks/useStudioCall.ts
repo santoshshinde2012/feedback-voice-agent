@@ -94,6 +94,7 @@ export function useStudioCall({
         controller.signal,
       );
       setState("listening");
+      let failed = false;
       await streamSession(
         sessionId,
         (event) => {
@@ -107,13 +108,14 @@ export function useStudioCall({
             setCounters(countersFrom(telemetry));
           }
           if (event.kind === "error") {
+            failed = true;
             setState("error");
             setGuidance(String(event.payload.message ?? "The demo call failed."));
           }
         },
         controller.signal,
       );
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || failed) return;
       setState("extracting");
       const saved = await fetchRecord(sessionId, controller.signal);
       if (controller.signal.aborted) return;

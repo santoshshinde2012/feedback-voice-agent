@@ -55,7 +55,7 @@ New cleaners and new pipelines register in the composition root. Use cases do no
 | **S** Single responsibility | `domain/` models and hearing rules. `ports/` protocols. `adapters/` Krisp, OpenAI, SQLite, Pipecat. `application/` use cases. `api/` HTTP. `bootstrap/` wiring. |
 | **O** Open/closed | `IsolatorRegistry` and `PipelineRegistry`. Add a factory; do not edit `DemoFeedbackUseCase` or the route handlers. |
 | **L** Liskov | `tests/test_isolator_contract.py`, `test_extractor_contract.py`, `test_pipeline_contract.py`, `test_repository_contract.py`. Every implementation of a port passes the same checks. |
-| **I** Interface segregation | `FeedbackReader` and `FeedbackWriter` are separate. `AudioIsolator`, `VoiceCleaner`, `VoicePipelineStrategy`, `FeedbackExtractor`, `SessionEventPublisher`, and `ChatClient` each do one job. |
+| **I** Interface segregation | `FeedbackReader` and `FeedbackWriter` are separate. `StudioSnapshot` and `HttpPolicy` split the settings the HTTP layer may see. `AudioIsolator`, `VoiceCleaner`, `VoicePipelineStrategy`, `FeedbackExtractor`, `SessionEventPublisher`, and `ChatClient` each do one job. |
 | **D** Dependency inversion | Use cases take ports. `tests/test_architecture.py` fails if `domain/`, `ports/`, `application/`, or `api/` import a layer they do not own. Only `bootstrap/` wires concrete adapters. |
 
 `docs/architecture.md` draws the same split.
@@ -106,7 +106,7 @@ Then:
 make live-agent
 ```
 
-`make live-agent` is the same server as `make app`, and it exits if `OPENAI_API_KEY` is missing. In the studio, **Start live call** connects the browser with `@pipecat-ai/small-webrtc-transport` to `POST /api/webrtc/offer`. Raw live calls need only the OpenAI key. Krisp routes also need the matching backend. If Krisp times out or is unreachable during a live call, the call continues on raw audio and the report records that failover. Setup notes for the SDK and the websocket are in `docs/live-setup.md`.
+`make live-agent` is the same server as `make app`, and it exits if `OPENAI_API_KEY` is missing. In the studio, **Start live call** connects the browser with `@pipecat-ai/small-webrtc-transport` to `POST /api/webrtc/offer`. Raw live calls need only the OpenAI key. Krisp routes also need the matching backend. If Krisp times out, is unreachable, or returns a frame of the wrong length during a live call, the call continues on raw audio and the report records that failover. Setup notes for the SDK and the websocket are in `docs/live-setup.md`.
 
 The studio has three workspaces: Voice Studio, Feedback Reports, and System & Architecture. Reports can be searched and filtered by route, pipeline, sentiment, and keyword. System shows provider readiness as booleans only.
 

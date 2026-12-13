@@ -91,6 +91,9 @@ class KrispVivaVoiceCleaner:
             )
         )
 
+    async def connect(self) -> None:
+        return
+
     async def clean(self, frame: AudioFrame) -> AudioFrame:
         cleaned = await self._engine.clean(frame.pcm16, frame.sample_rate)
         if len(cleaned) != len(frame.pcm16):

@@ -42,7 +42,7 @@ Krisp Cloud and Krisp VIVA both implement `VoiceCleaner`. The wrappers do not me
 
 A contract test builds every isolator, extractor, pipeline strategy, and repository it can construct without a paid API, then asserts the same behavior:
 
-- Isolators keep the sample rate and the sample count. Raw output matches the input. Isolation gives VAD and STT the same bytes. Split path gives STT the original bytes.
+- Isolators keep the sample rate and the sample count. Raw output matches the input. Isolation gives VAD and STT the same bytes. Split path gives STT the original bytes. Every cleaner and every isolator implements `connect`. When there is nothing to open, `connect` returns. A frame whose shape does not match the input raises `IsolatorUnavailable`.
 - Extractors, given one transcript that contains a score of four, a login freeze, a transfer compliment, a follow-up request, and a leaked “4821”, all return CSAT 4, product area `login`, mixed sentiment, follow-up allowed, and a summary that does not repeat the leaked number.
 - Pipeline strategies return a non-empty reply and a stage list that matches `domain/catalog.py`. Modular plans include `stt`, `llm`, and `tts`. Realtime plans include `realtime` and not those separate stages.
 - Repositories round-trip a record, list newest `created_at` first, and never persist an audio key.
@@ -51,7 +51,7 @@ The deterministic cleaner is the one that *models* barge-in and clipping. That b
 
 ## Interface segregation
 
-Read and write are different protocols. The export use case depends on the query use case, which depends only on `FeedbackReader`. The demo use case depends on `FeedbackWriter` and does not list old sessions. `VoiceCleaner` is smaller than `AudioIsolator`: it cleans one frame. The route decides who hears it. `ChatClient` is text-only, so the extractor and the strategy tests never open a realtime socket.
+Read and write are different protocols. The export use case depends on the query use case, which depends only on `FeedbackReader`. The demo use case depends on `FeedbackWriter` and does not list old sessions. `VoiceCleaner` is smaller than `AudioIsolator`: it cleans one frame. The route decides who hears it. `ChatClient` is text-only, so the extractor and the strategy tests never open a realtime socket. `StudioSnapshot` is the settings the studio may show. `HttpPolicy` is CORS and rate limits. The SQLite path stays on the composition root and is not part of either protocol.
 
 ## Dependency inversion
 
@@ -91,6 +91,6 @@ A `TranscriptObserver` keeps finalized text only. Input audio frames are not cop
 
 `LiveFeedbackUseCase` refuses to open a session until `OPENAI_API_KEY` is set, and refuses a Krisp route until `KRISP_BACKEND` is `cloud` or `viva` with the matching credential. The Pipecat runner finalizes the same record shape.
 
-If Krisp times out or cannot be reached after the call has started, `FailoverIsolator` keeps the session on raw audio. The report stays on the route the caller picked and sets `failover_to_raw` in telemetry.
+If Krisp times out, cannot be reached, or returns a frame whose shape does not match the input, `FailoverIsolator` keeps the session on raw audio. The report stays on the route the caller picked and sets `failover_to_raw` in telemetry.
 
 HTTP errors use one envelope: `error`, `code`, `detail`, and `request_id`. Logs include the request id and never the API key or the audio bytes. SQLite runs in WAL mode with indexes on `created_at`, `route_mode`, and `sentiment`. `GET /api/feedback` filters with bound parameters.

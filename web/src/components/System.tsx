@@ -52,8 +52,8 @@ export function SystemView({
             </li>
           ))}
         </ul>
-        <p className="muted">Audio from a call is not written to disk.</p>
-        <p className="muted">
+        <p className="muted card-copy">Audio from a call is not written to disk.</p>
+        <p className="muted card-copy">
           Active route {selected?.title ?? route}. Pipeline {pipeline === "realtime" ? "OpenAI Realtime" : "Modular STT→LLM→TTS"}.
         </p>
       </Widget>

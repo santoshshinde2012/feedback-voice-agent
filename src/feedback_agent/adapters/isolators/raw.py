@@ -8,6 +8,9 @@ class RawPassThroughIsolator:
     route = IsolationRoute.RAW
     backend = KrispBackend.DETERMINISTIC
 
+    async def connect(self) -> None:
+        return
+
     async def isolate(self, frame: AudioFrame) -> IsolationResult:
         return IsolationResult(
             vad_frame=frame,

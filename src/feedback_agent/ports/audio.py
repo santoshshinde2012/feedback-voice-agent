@@ -16,6 +16,10 @@ class VoiceCleaner(Protocol):
     @property
     def backend(self) -> KrispBackend: ...
 
+    async def connect(self) -> None:
+        """Open sockets or models before the first frame. A no-op is valid."""
+        ...
+
     async def clean(self, frame: AudioFrame) -> AudioFrame:
         """Return a frame with the same rate, channel count, and sample count."""
         ...
@@ -33,6 +37,10 @@ class AudioIsolator(Protocol):
 
     @property
     def backend(self) -> KrispBackend: ...
+
+    async def connect(self) -> None:
+        """Warm the route before audio arrives. A no-op is valid."""
+        ...
 
     async def isolate(self, frame: AudioFrame) -> IsolationResult:
         """Return VAD and STT frames. Must not persist ``frame``."""

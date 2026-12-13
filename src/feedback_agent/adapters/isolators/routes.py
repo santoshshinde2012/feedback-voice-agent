@@ -1,0 +1,73 @@
+"""Route wrappers. They do not know whether the cleaner is cloud, VIVA, or demo."""
+
+from feedback_agent.adapters.isolators.energy import collapsed, same_shape
+from feedback_agent.domain.audio import AudioFrame, IsolationResult
+from feedback_agent.domain.enums import IsolationRoute, KrispBackend
+from feedback_agent.ports.audio import VoiceCleaner
+
+_ISOLATION_LATENCY_MS = 18.0
+
+
+class MirroredIsolator:
+    """Krisp isolation: VAD and STT both receive the cleaned frame."""
+
+    route = IsolationRoute.KRISP_ISOLATION
+
+    def __init__(self, cleaner: VoiceCleaner) -> None:
+        self._cleaner = cleaner
+
+    @property
+    def backend(self) -> KrispBackend:
+        return self._cleaner.backend
+
+    async def isolate(self, frame: AudioFrame) -> IsolationResult:
+        cleaned = await self._cleaner.clean(frame)
+        same_shape(frame, cleaned)
+        short = "short" in frame.labels
+        went_quiet = collapsed(frame.pcm16, cleaned.pcm16)
+        clipped = short and went_quiet
+        suppressed = (not short) and ("background" in frame.labels) and went_quiet
+        return IsolationResult(
+            vad_frame=cleaned,
+            stt_frame=cleaned,
+            suppressed=suppressed,
+            clipped=clipped,
+            latency_ms=_ISOLATION_LATENCY_MS,
+        )
+
+    def clean_for_vad(self, pcm16: bytes, sample_rate: int) -> bytes:
+        # The route processor already replaced the downstream audio.
+        del sample_rate
+        return pcm16
+
+
+class SplitPathIsolator:
+    """Cleaned audio for VAD. Original audio for STT. Short answers are not clipped."""
+
+    route = IsolationRoute.KRISP_SPLIT_PATH
+
+    def __init__(self, cleaner: VoiceCleaner) -> None:
+        self._cleaner = cleaner
+
+    @property
+    def backend(self) -> KrispBackend:
+        return self._cleaner.backend
+
+    async def isolate(self, frame: AudioFrame) -> IsolationResult:
+        cleaned = await self._cleaner.clean(frame)
+        same_shape(frame, cleaned)
+        went_quiet = collapsed(frame.pcm16, cleaned.pcm16)
+        suppressed = ("background" in frame.labels) and went_quiet
+        return IsolationResult(
+            vad_frame=cleaned,
+            stt_frame=frame,
+            suppressed=suppressed,
+            clipped=False,
+            latency_ms=_ISOLATION_LATENCY_MS,
+        )
+
+    def clean_for_vad(self, pcm16: bytes, sample_rate: int) -> bytes:
+        cleaned = self._cleaner.clean_pcm(pcm16, sample_rate)
+        if len(cleaned) != len(pcm16):
+            raise ValueError("cleaner changed the sample count")
+        return cleaned

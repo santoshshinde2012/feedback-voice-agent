@@ -1,0 +1,138 @@
+"""Deterministic extractor for the $0 demo and as a live fallback."""
+
+import re
+from collections.abc import Sequence
+
+from feedback_agent.domain.enums import Sentiment, SessionSource, SpeakerRole
+from feedback_agent.domain.models import CallTelemetry, FeedbackRecord, TranscriptTurn
+
+_SCORE_WORDS = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+}
+_PRAISE = ("smooth", "like", "love", "easy", "great", "fast")
+_PAIN = ("freeze", "freezes", "frozen", "crash", "bug", "slow", "force quit")
+_AREAS = (
+    ("login", ("login", "fingerprint", "password")),
+    ("transfers", ("transfer", "payment", "wire")),
+    ("accounts", ("balance", "card")),
+)
+
+
+class RuleBasedFeedbackExtractor:
+    async def extract(
+        self,
+        *,
+        session_id: str,
+        created_at: str,
+        turns: Sequence[TranscriptTurn],
+        telemetry: CallTelemetry,
+        source: SessionSource,
+    ) -> FeedbackRecord:
+        text = _caller_text(turns)
+        lowered = text.lower()
+        score = _csat(lowered)
+        area = _area(lowered)
+        highlights = _sentences_with(text, _PRAISE)
+        pains = _sentences_with(text, _PAIN)
+        sentiment = _sentiment(highlights, pains)
+        follow_up = "follow up" in lowered or "email" in lowered
+        actions: list[str] = []
+        if pains:
+            actions.append(f"Reproduce the {area} failure and ship a fix.")
+        if follow_up:
+            actions.append("Email the caller with the follow-up they allowed.")
+        if not actions:
+            actions.append("File the note with the product team. No follow-up was requested.")
+        summary = _summary(area, sentiment, score, pains, highlights)
+        return FeedbackRecord(
+            session_id=session_id,
+            created_at=created_at,
+            csat_score=score,
+            sentiment=sentiment,
+            product_area=area,
+            highlights=tuple(highlights),
+            pain_points=tuple(pains),
+            action_items=tuple(actions),
+            follow_up_permitted=follow_up,
+            summary=summary,
+            route_mode=telemetry.route,
+            pipeline_mode=telemetry.pipeline_mode,
+            telemetry=telemetry,
+            transcript=tuple(turns),
+            source=source,
+        )
+
+
+def _caller_text(turns: Sequence[TranscriptTurn]) -> str:
+    parts: list[str] = []
+    for turn in turns:
+        if turn.role is not SpeakerRole.CALLER:
+            continue
+        text = turn.text
+        for phrase in turn.leaked_background:
+            text = text.replace(phrase, " ")
+        for word in turn.clipped_words:
+            text = text.replace(word, " ")
+        if turn.clipped and not text.strip():
+            continue
+        parts.append(text)
+    return " ".join(parts)
+
+
+def _csat(lowered: str) -> int:
+    found: list[tuple[int, int]] = []
+    for match in re.finditer(r"\b([1-5])\b", lowered):
+        found.append((match.start(), int(match.group(1))))
+    for word, score in _SCORE_WORDS.items():
+        for match in re.finditer(rf"\b{word}\b", lowered):
+            found.append((match.start(), score))
+    if not found:
+        return 3
+    found.sort()
+    return found[-1][1]
+
+
+def _area(lowered: str) -> str:
+    for name, needles in _AREAS:
+        if any(needle in lowered for needle in needles):
+            return name
+    return "general"
+
+
+def _sentences_with(text: str, needles: tuple[str, ...]) -> list[str]:
+    chunks = re.split(r"(?<=[.!?])\s+", text.strip())
+    hits: list[str] = []
+    for chunk in chunks:
+        lowered = chunk.lower()
+        if any(needle in lowered for needle in needles) and chunk.strip():
+            hits.append(chunk.strip())
+    return hits
+
+
+def _sentiment(highlights: list[str], pains: list[str]) -> Sentiment:
+    if highlights and pains:
+        return Sentiment.MIXED
+    if pains:
+        return Sentiment.NEGATIVE
+    if highlights:
+        return Sentiment.POSITIVE
+    return Sentiment.NEUTRAL
+
+
+def _summary(
+    area: str,
+    sentiment: Sentiment,
+    score: int,
+    pains: list[str],
+    highlights: list[str],
+) -> str:
+    lead = f"The caller rated the product {score} out of 5 and sounded {sentiment.value}."
+    if pains:
+        return f"{lead} The main pain is in {area}: {pains[0]}"
+    if highlights:
+        return f"{lead} They highlighted {area}: {highlights[0]}"
+    return f"{lead} The notes sit in {area}."

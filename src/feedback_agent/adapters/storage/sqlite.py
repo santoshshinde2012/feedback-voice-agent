@@ -1,12 +1,30 @@
 """SQLite store for finalized text records. Audio bytes are not a column."""
 
 import asyncio
+import json
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
 from feedback_agent.domain.models import FeedbackFilter, FeedbackRecord, FeedbackStats
 from feedback_agent.domain.search import record_matches, summarize
+
+# Keys that would mean audio is about to be written. Checked on keys, not on text,
+# so a caller who says "audio" or a product area named "audio" still saves.
+_AUDIO_KEYS = frozenset({"pcm16", "audio", "audio_bytes", "wav", "samples"})
+
+
+def has_audio_key(value: object) -> bool:
+    """True when any object key in a decoded JSON payload names raw audio."""
+    if isinstance(value, dict):
+        return any(
+            (isinstance(key, str) and key.lower() in _AUDIO_KEYS) or has_audio_key(item)
+            for key, item in value.items()
+        )
+    if isinstance(value, list):
+        return any(has_audio_key(item) for item in value)
+    return False
 
 
 class SqliteFeedbackRepository:
@@ -37,6 +55,16 @@ class SqliteFeedbackRepository:
 
     async def close(self) -> None:
         await asyncio.to_thread(self._checkpoint)
+
+    @contextmanager
+    def _session(self) -> Iterator[sqlite3.Connection]:
+        """Commit on success, roll back on error, and always close the handle."""
+        connection = self._connect()
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
 
     def _connect(self) -> sqlite3.Connection:
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -71,9 +99,9 @@ class SqliteFeedbackRepository:
         return connection
 
     def _save_sync(self, record: FeedbackRecord, payload: str) -> None:
-        if "pcm16" in payload or '"audio"' in payload:
+        if has_audio_key(json.loads(payload)):
             raise ValueError("refusing to store an audio payload")
-        with self._connect() as connection:
+        with self._session() as connection:
             connection.execute(
                 """
                 INSERT INTO feedback (
@@ -102,7 +130,7 @@ class SqliteFeedbackRepository:
             )
 
     def _get_sync(self, session_id: str) -> FeedbackRecord | None:
-        with self._connect() as connection:
+        with self._session() as connection:
             row = connection.execute(
                 "SELECT payload FROM feedback WHERE session_id = ?",
                 (session_id,),
@@ -128,7 +156,7 @@ class SqliteFeedbackRepository:
             + " AND ".join(clauses)
             + " ORDER BY created_at DESC"
         )
-        with self._connect() as connection:
+        with self._session() as connection:
             rows = connection.execute(sql, params).fetchall()
         matched: list[FeedbackRecord] = []
         for row in rows:
@@ -138,18 +166,18 @@ class SqliteFeedbackRepository:
         return matched[: query.limit]
 
     def _stats_sync(self) -> FeedbackStats:
-        with self._connect() as connection:
+        with self._session() as connection:
             rows = connection.execute("SELECT payload FROM feedback").fetchall()
         records = [FeedbackRecord.model_validate_json(str(row["payload"])) for row in rows]
         return summarize(records)
 
     def _ping_sync(self) -> bool:
-        with self._connect() as connection:
+        with self._session() as connection:
             connection.execute("SELECT 1")
         return True
 
     def _checkpoint(self) -> None:
         if not self._path.exists():
             return
-        with self._connect() as connection:
+        with self._session() as connection:
             connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")

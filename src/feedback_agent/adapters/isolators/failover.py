@@ -10,9 +10,8 @@ from feedback_agent.ports.audio import AudioIsolator
 
 logger = logging.getLogger(__name__)
 
-# A malformed frame is a cleaner failure, same as a timeout or a dropped socket.
-_CONNECT_ERRORS = (IsolatorUnavailable, TimeoutError, OSError)
-_FAILOVER_ERRORS = (*_CONNECT_ERRORS, ValueError)
+# A malformed frame or reply is a cleaner failure, same as a timeout or a dropped socket.
+_FAILOVER_ERRORS = (IsolatorUnavailable, TimeoutError, OSError, ValueError)
 
 
 class FailoverIsolator:
@@ -52,7 +51,7 @@ class FailoverIsolator:
             return
         try:
             await asyncio.wait_for(self._primary.connect(), timeout=self._connect_timeout_s)
-        except _CONNECT_ERRORS as exc:
+        except _FAILOVER_ERRORS as exc:
             self._fail(exc)
             return
         self._connected = True
@@ -81,7 +80,5 @@ class FailoverIsolator:
         try:
             return self._primary.clean_for_vad(pcm16, sample_rate)
         except _FAILOVER_ERRORS as exc:
-            self.used_fallback = True
-            self.fallback_reason = "timeout" if isinstance(exc, TimeoutError) else "unavailable"
-            logger.warning("krisp vad failover error_type=%s", type(exc).__name__)
+            self._fail(exc)
             return self._fallback.clean_for_vad(pcm16, sample_rate)

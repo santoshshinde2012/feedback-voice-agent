@@ -112,6 +112,8 @@ class HttpxKrispCloudTransport:
                 payload = response.json()
         except httpx.HTTPError as exc:
             raise IsolatorUnavailable("Krisp Cloud rejected the session token request") from exc
+        except ValueError as exc:
+            raise IsolatorUnavailable("Krisp Cloud returned an unreadable token reply") from exc
         data = payload.get("data") if isinstance(payload, dict) else None
         minted = data.get("session_key") if isinstance(data, dict) else None
         if not isinstance(minted, str) or not minted:

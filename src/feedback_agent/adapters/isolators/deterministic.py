@@ -13,6 +13,9 @@ from feedback_agent.domain.enums import KrispBackend
 class DeterministicVoiceCleaner:
     backend = KrispBackend.DETERMINISTIC
 
+    async def connect(self) -> None:
+        return
+
     async def clean(self, frame: AudioFrame) -> AudioFrame:
         return frame.model_copy(
             update={"pcm16": self._apply(frame.pcm16, frame.labels), "labels": ()}

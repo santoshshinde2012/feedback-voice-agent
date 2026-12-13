@@ -115,6 +115,9 @@ async def test_split_path_reuses_the_cleaned_frame() -> None:
             self.clean_calls = 0
             self.pcm_calls = 0
 
+        async def connect(self) -> None:
+            return
+
         async def clean(self, frame: AudioFrame) -> AudioFrame:
             self.clean_calls += 1
             return frame.model_copy(update={"pcm16": b"\x00" * len(frame.pcm16), "labels": ()})

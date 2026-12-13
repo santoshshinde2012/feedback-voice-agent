@@ -10,6 +10,10 @@ from feedback_agent.ports.audio import AudioIsolator
 
 logger = logging.getLogger(__name__)
 
+# A malformed frame is a cleaner failure, same as a timeout or a dropped socket.
+_CONNECT_ERRORS = (IsolatorUnavailable, TimeoutError, OSError)
+_FAILOVER_ERRORS = (*_CONNECT_ERRORS, ValueError)
+
 
 class FailoverIsolator:
     """Wraps a Krisp route. After the first failure, every later frame is raw.
@@ -46,13 +50,9 @@ class FailoverIsolator:
         """Open Krisp before audio arrives. A slow handshake is not a frame timeout."""
         if self.used_fallback or self._connected:
             return
-        connect = getattr(self._primary, "connect", None)
-        if connect is None:
-            self._connected = True
-            return
         try:
-            await asyncio.wait_for(connect(), timeout=self._connect_timeout_s)
-        except (IsolatorUnavailable, TimeoutError, OSError) as exc:
+            await asyncio.wait_for(self._primary.connect(), timeout=self._connect_timeout_s)
+        except _CONNECT_ERRORS as exc:
             self._fail(exc)
             return
         self._connected = True
@@ -66,7 +66,7 @@ class FailoverIsolator:
                 return await self._fallback.isolate(frame)
         try:
             return await asyncio.wait_for(self._primary.isolate(frame), timeout=self._timeout_s)
-        except (IsolatorUnavailable, TimeoutError, OSError) as exc:
+        except _FAILOVER_ERRORS as exc:
             self._fail(exc)
             return await self._fallback.isolate(frame)
 
@@ -80,7 +80,7 @@ class FailoverIsolator:
             return self._fallback.clean_for_vad(pcm16, sample_rate)
         try:
             return self._primary.clean_for_vad(pcm16, sample_rate)
-        except (IsolatorUnavailable, TimeoutError, OSError) as exc:
+        except _FAILOVER_ERRORS as exc:
             self.used_fallback = True
             self.fallback_reason = "timeout" if isinstance(exc, TimeoutError) else "unavailable"
             logger.warning("krisp vad failover error_type=%s", type(exc).__name__)

@@ -168,3 +168,31 @@ async def test_missing_report_is_404(api_client: AsyncClient) -> None:
 async def test_bad_webrtc_offer_is_rejected(api_client: AsyncClient) -> None:
     response = await api_client.post("/api/webrtc/offer", json={"sdp": "", "type": "offer"})
     assert response.status_code in {400, 409}
+
+
+async def test_openapi_keeps_every_control_route(api_client: AsyncClient) -> None:
+    schema = (await api_client.get("/openapi.json")).json()
+    paths = schema["paths"]
+    expected = {
+        "/api/health": {"get"},
+        "/api/ready": {"get"},
+        "/api/config": {"get"},
+        "/api/demo/sessions": {"post"},
+        "/api/demo/sessions/{session_id}/events": {"get"},
+        "/api/feedback/stats": {"get"},
+        "/api/feedback": {"get"},
+        "/api/feedback/{session_id}": {"get"},
+        "/api/feedback/{session_id}/export.md": {"get"},
+        "/api/feedback/{session_id}/export.json": {"get"},
+        "/api/sessions/export.csv": {"get"},
+        "/api/sessions/{session_id}": {"get"},
+        "/api/live/sessions": {"post"},
+        "/api/webrtc/offer": {"post", "patch"},
+        "/": {"get"},
+        "/studio": {"get"},
+        "/reports": {"get"},
+        "/system": {"get"},
+        "/architecture": {"get"},
+    }
+    for path, methods in expected.items():
+        assert methods <= set(paths[path]), path

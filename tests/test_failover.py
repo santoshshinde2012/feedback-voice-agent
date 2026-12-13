@@ -2,6 +2,7 @@
 
 from feedback_agent.adapters.isolators.failover import FailoverIsolator
 from feedback_agent.adapters.isolators.raw import RawPassThroughIsolator
+from feedback_agent.adapters.isolators.routes import MirroredIsolator, SplitPathIsolator
 from feedback_agent.domain.audio import AudioFrame, IsolationResult, make_pcm
 from feedback_agent.domain.enums import IsolationRoute, KrispBackend
 from feedback_agent.domain.errors import IsolatorUnavailable
@@ -10,6 +11,9 @@ from feedback_agent.domain.errors import IsolatorUnavailable
 class _Down:
     route = IsolationRoute.KRISP_SPLIT_PATH
     backend = KrispBackend.CLOUD
+
+    async def connect(self) -> None:
+        return
 
     async def isolate(self, frame: AudioFrame) -> IsolationResult:
         del frame
@@ -23,6 +27,9 @@ class _Down:
 class _Slow:
     route = IsolationRoute.KRISP_ISOLATION
     backend = KrispBackend.CLOUD
+
+    async def connect(self) -> None:
+        return
 
     async def isolate(self, frame: AudioFrame) -> IsolationResult:
         import asyncio
@@ -123,6 +130,67 @@ async def test_timeout_krisp_falls_back_to_raw() -> None:
     result = await isolator.isolate(frame)
     assert isolator.fallback_reason == "timeout"
     assert result.stt_frame.pcm16 == frame.pcm16
+
+
+async def test_malformed_frame_falls_back_to_raw() -> None:
+    class _OddLength:
+        backend = KrispBackend.CLOUD
+
+        async def connect(self) -> None:
+            return
+
+        async def clean(self, frame: AudioFrame) -> AudioFrame:
+            return frame.model_copy(update={"pcm16": b"", "labels": ()})
+
+        def clean_pcm(self, pcm16: bytes, sample_rate: int) -> bytes:
+            del pcm16, sample_rate
+            return b""
+
+    frame = AudioFrame(pcm16=make_pcm(sample_rate=16000, speech=True), sample_rate=16000)
+    mirrored = FailoverIsolator(
+        MirroredIsolator(_OddLength()),
+        RawPassThroughIsolator(),
+        timeout_s=0.2,
+    )
+    mirrored_result = await mirrored.isolate(frame)
+    assert mirrored.used_fallback is True
+    assert mirrored.fallback_reason == "unavailable"
+    assert mirrored_result.stt_frame.pcm16 == frame.pcm16
+    assert mirrored_result.vad_frame.pcm16 == frame.pcm16
+
+    split = FailoverIsolator(SplitPathIsolator(_OddLength()), RawPassThroughIsolator())
+    assert split.clean_for_vad(frame.pcm16, 16000) == frame.pcm16
+    assert split.used_fallback is True
+    assert split.fallback_reason == "unavailable"
+
+
+async def test_value_error_from_an_isolator_falls_back_to_raw() -> None:
+    class _Raises:
+        route = IsolationRoute.KRISP_ISOLATION
+        backend = KrispBackend.CLOUD
+
+        async def connect(self) -> None:
+            return
+
+        async def isolate(self, frame: AudioFrame) -> IsolationResult:
+            del frame
+            raise ValueError("cleaner changed the sample count")
+
+        def clean_for_vad(self, pcm16: bytes, sample_rate: int) -> bytes:
+            del sample_rate
+            raise ValueError("cleaner changed the sample count")
+
+    frame = AudioFrame(pcm16=make_pcm(sample_rate=16000, speech=True), sample_rate=16000)
+    isolator = FailoverIsolator(_Raises(), RawPassThroughIsolator(), timeout_s=0.2)
+    result = await isolator.isolate(frame)
+    assert isolator.used_fallback is True
+    assert isolator.fallback_reason == "unavailable"
+    assert result.stt_frame.pcm16 == frame.pcm16
+
+    vad = FailoverIsolator(_Raises(), RawPassThroughIsolator())
+    assert vad.clean_for_vad(frame.pcm16, 16000) == frame.pcm16
+    assert vad.used_fallback is True
+    assert vad.fallback_reason == "unavailable"
 
 
 def test_failover_type_is_an_isolator() -> None:

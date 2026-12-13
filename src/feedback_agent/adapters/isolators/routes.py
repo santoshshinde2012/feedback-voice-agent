@@ -5,6 +5,7 @@ import time
 from feedback_agent.adapters.isolators.energy import collapsed, same_shape
 from feedback_agent.domain.audio import AudioFrame, IsolationResult
 from feedback_agent.domain.enums import IsolationRoute, KrispBackend
+from feedback_agent.domain.errors import IsolatorUnavailable
 from feedback_agent.ports.audio import VoiceCleaner
 
 # The $0 deterministic cleaner is effectively instant. Reports keep this
@@ -12,10 +13,11 @@ from feedback_agent.ports.audio import VoiceCleaner
 _MODELED_DEMO_LATENCY_MS = 18.0
 
 
-async def _connect_cleaner(cleaner: VoiceCleaner) -> None:
-    connect = getattr(cleaner, "connect", None)
-    if connect is not None:
-        await connect()
+def _require_same_shape(original: AudioFrame, cleaned: AudioFrame) -> None:
+    try:
+        same_shape(original, cleaned)
+    except ValueError as exc:
+        raise IsolatorUnavailable(str(exc)) from exc
 
 
 def _latency_ms(backend: KrispBackend, started: float) -> float:
@@ -41,7 +43,7 @@ class MirroredIsolator:
         started = time.perf_counter()
         cleaned = await self._cleaner.clean(frame)
         latency_ms = _latency_ms(self.backend, started)
-        same_shape(frame, cleaned)
+        _require_same_shape(frame, cleaned)
         short = "short" in frame.labels
         went_quiet = collapsed(frame.pcm16, cleaned.pcm16)
         clipped = short and went_quiet
@@ -55,7 +57,7 @@ class MirroredIsolator:
         )
 
     async def connect(self) -> None:
-        await _connect_cleaner(self._cleaner)
+        await self._cleaner.connect()
 
     def clean_for_vad(self, pcm16: bytes, sample_rate: int) -> bytes:
         # The route processor already replaced the downstream audio.
@@ -79,7 +81,7 @@ class SplitPathIsolator:
         started = time.perf_counter()
         cleaned = await self._cleaner.clean(frame)
         latency_ms = _latency_ms(self.backend, started)
-        same_shape(frame, cleaned)
+        _require_same_shape(frame, cleaned)
         went_quiet = collapsed(frame.pcm16, cleaned.pcm16)
         suppressed = ("background" in frame.labels) and went_quiet
         return IsolationResult(
@@ -91,10 +93,10 @@ class SplitPathIsolator:
         )
 
     async def connect(self) -> None:
-        await _connect_cleaner(self._cleaner)
+        await self._cleaner.connect()
 
     def clean_for_vad(self, pcm16: bytes, sample_rate: int) -> bytes:
         cleaned = self._cleaner.clean_pcm(pcm16, sample_rate)
         if len(cleaned) != len(pcm16):
-            raise ValueError("cleaner changed the sample count")
+            raise IsolatorUnavailable("cleaner changed the sample count")
         return cleaned

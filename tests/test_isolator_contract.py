@@ -73,6 +73,7 @@ def _factories() -> list[Callable[[], AudioIsolator]]:
 @pytest.mark.parametrize("factory", _factories())
 async def test_isolator_contract(factory: Callable[[], AudioIsolator]) -> None:
     isolator = factory()
+    await isolator.connect()
     frame = AudioFrame(
         pcm16=make_pcm(sample_rate=16000, speech=True), sample_rate=16000, labels=("speech",)
     )
@@ -140,6 +141,9 @@ async def test_live_cleaner_reports_measured_latency_and_demo_stays_modeled() ->
     class _Slow:
         backend = KrispBackend.CLOUD
 
+        async def connect(self) -> None:
+            return
+
         async def clean(self, frame: AudioFrame) -> AudioFrame:
             await asyncio.sleep(0.03)
             return frame
@@ -173,6 +177,42 @@ def test_cloud_token_request_does_not_put_the_key_in_the_url() -> None:
     assert body["usage_type"] == "viva"
     hello = hello_message(model="VIVA-tel", sample_rate=16000, suppression_level=100)
     assert hello["model"] == "VIVA-tel"
+
+
+async def test_changed_frame_shape_becomes_isolator_unavailable() -> None:
+    class _OddRate:
+        backend = KrispBackend.CLOUD
+
+        async def connect(self) -> None:
+            return
+
+        async def clean(self, frame: AudioFrame) -> AudioFrame:
+            return frame.model_copy(update={"sample_rate": 8000, "labels": ()})
+
+        def clean_pcm(self, pcm16: bytes, sample_rate: int) -> bytes:
+            del sample_rate
+            return pcm16
+
+    class _OddLength:
+        backend = KrispBackend.CLOUD
+
+        async def connect(self) -> None:
+            return
+
+        async def clean(self, frame: AudioFrame) -> AudioFrame:
+            return frame.model_copy(update={"pcm16": b"", "labels": ()})
+
+        def clean_pcm(self, pcm16: bytes, sample_rate: int) -> bytes:
+            del pcm16, sample_rate
+            return b""
+
+    frame = AudioFrame(pcm16=make_pcm(sample_rate=16000, speech=True), sample_rate=16000)
+    with pytest.raises(IsolatorUnavailable, match="frame shape"):
+        await SplitPathIsolator(_OddRate()).isolate(frame)
+    with pytest.raises(IsolatorUnavailable, match="sample count"):
+        await MirroredIsolator(_OddLength()).isolate(frame)
+    with pytest.raises(IsolatorUnavailable, match="sample count"):
+        SplitPathIsolator(_OddLength()).clean_for_vad(frame.pcm16, frame.sample_rate)
 
 
 async def test_viva_without_sdk_raises_a_clear_error() -> None:

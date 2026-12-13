@@ -1,12 +1,18 @@
-"""Read-only settings the HTTP layer is allowed to see. No secret values."""
+"""Read-only settings the HTTP layer is allowed to see. No secret values.
 
-from pathlib import Path
+``StudioSnapshot`` is what the studio may display.
+``HttpPolicy`` is CORS and rate limits.
+``RuntimeView`` is both. The SQLite path stays on the composition root.
+"""
+
 from typing import Protocol
 
 from feedback_agent.domain.enums import IsolationRoute, KrispBackend, VoicePipelineMode
 
 
-class RuntimeView(Protocol):
+class StudioSnapshot(Protocol):
+    """Public studio values. No filesystem paths and no secrets."""
+
     @property
     def demo_pace_ms(self) -> int: ...
 
@@ -28,8 +34,9 @@ class RuntimeView(Protocol):
     @property
     def default_pipeline(self) -> VoicePipelineMode: ...
 
-    @property
-    def sqlite_path(self) -> Path: ...
+
+class HttpPolicy(Protocol):
+    """Loopback HTTP controls. They never appear in the public config payload."""
 
     @property
     def cors_origins(self) -> tuple[str, ...]: ...
@@ -42,3 +49,7 @@ class RuntimeView(Protocol):
 
     @property
     def rate_window_seconds(self) -> float: ...
+
+
+class RuntimeView(StudioSnapshot, HttpPolicy, Protocol):
+    """Everything ``create_app`` may read. Narrow callers use one parent."""

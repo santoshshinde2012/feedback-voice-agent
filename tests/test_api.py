@@ -1,0 +1,108 @@
+"""HTTP integration: health, config, demo, reports, export, and local-only controls."""
+
+import json
+
+import pytest
+from httpx import AsyncClient
+
+
+@pytest.mark.parametrize(
+    "route",
+    ["raw", "krisp_isolation", "krisp_split_path"],
+)
+async def test_demo_lifecycle_and_exports(api_client: AsyncClient, route: str) -> None:
+    health = await api_client.get("/api/health")
+    assert health.status_code == 200
+    assert health.json()["status"] == "ok"
+
+    config = await api_client.get("/api/config")
+    assert config.status_code == 200
+    body = config.json()
+    assert body["audio_stored"] is False
+    assert body["openai_configured"] is False
+    assert {item["route"] for item in body["routes"]} == {
+        "raw",
+        "krisp_isolation",
+        "krisp_split_path",
+    }
+    assert "sk-" not in config.text
+
+    started = await api_client.post(
+        "/api/demo/sessions",
+        json={"route": route, "pipeline": "modular", "pace_ms": 0, "wait": True},
+    )
+    assert started.status_code == 200
+    session_id = started.json()["session_id"]
+    feedback = started.json()["feedback"]
+    assert feedback["route_mode"] == route
+    assert feedback["csat_score"] == 4
+    assert "pcm16" not in json.dumps(feedback)
+
+    fetched = await api_client.get(f"/api/feedback/{session_id}")
+    assert fetched.status_code == 200
+    assert fetched.json()["session_id"] == session_id
+
+    listed = await api_client.get("/api/feedback")
+    assert any(item["session_id"] == session_id for item in listed.json()["sessions"])
+
+    markdown = await api_client.get(f"/api/feedback/{session_id}/export.md")
+    assert markdown.status_code == 200
+    assert "text/markdown" in markdown.headers["content-type"]
+    assert "Audio was not stored." in markdown.text
+    assert "CSAT:" in markdown.text
+
+    exported = await api_client.get(f"/api/feedback/{session_id}/export.json")
+    assert exported.status_code == 200
+    assert exported.json()["session_id"] == session_id
+
+
+async def test_streaming_demo_emits_turns(api_client: AsyncClient) -> None:
+    started = await api_client.post(
+        "/api/demo/sessions",
+        json={"route": "krisp_split_path", "pipeline": "realtime", "pace_ms": 0, "wait": False},
+    )
+    assert started.status_code == 200
+    session_id = started.json()["session_id"]
+    # Pace 0 finishes quickly; the backlog still replays the call.
+    async with api_client.stream("GET", f"/api/demo/sessions/{session_id}/events") as response:
+        assert response.status_code == 200
+        chunks = []
+        async for line in response.aiter_lines():
+            if line.startswith("data:"):
+                chunks.append(json.loads(line.removeprefix("data:")))
+            if chunks and chunks[-1]["kind"] in {"done", "error"}:
+                break
+    kinds = [item["kind"] for item in chunks]
+    assert "turn" in kinds
+    assert kinds[-1] == "done"
+    saved = await api_client.get(f"/api/feedback/{session_id}")
+    assert saved.status_code == 200
+
+
+async def test_live_without_keys_is_refused(api_client: AsyncClient) -> None:
+    response = await api_client.post(
+        "/api/live/sessions",
+        json={"route": "raw", "pipeline": "modular"},
+    )
+    assert response.status_code == 409
+    assert "OPENAI_API_KEY" in response.json()["detail"]
+    assert "sk-" not in response.text
+
+
+async def test_cross_origin_control_is_rejected(api_client: AsyncClient) -> None:
+    response = await api_client.post(
+        "/api/demo/sessions",
+        json={"route": "raw", "pipeline": "modular", "wait": True, "pace_ms": 0},
+        headers={"origin": "https://evil.example"},
+    )
+    assert response.status_code == 403
+
+
+async def test_missing_report_is_404(api_client: AsyncClient) -> None:
+    response = await api_client.get("/api/feedback/does-not-exist")
+    assert response.status_code == 404
+
+
+async def test_bad_webrtc_offer_is_rejected(api_client: AsyncClient) -> None:
+    response = await api_client.post("/api/webrtc/offer", json={"sdp": "", "type": "offer"})
+    assert response.status_code in {400, 409}

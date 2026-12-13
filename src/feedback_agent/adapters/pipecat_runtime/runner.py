@@ -1,0 +1,105 @@
+"""Run one live WebRTC call and persist text only when it ends."""
+
+from pipecat.frames.frames import LLMRunFrame
+from pipecat.pipeline.worker import PipelineWorker
+from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
+from pipecat.workers.runner import WorkerRunner
+
+from feedback_agent.adapters.pipecat_runtime.assembly import build_feedback_pipeline
+from feedback_agent.adapters.pipecat_runtime.processors import TranscriptObserver
+from feedback_agent.adapters.pipecat_runtime.prompts import SYSTEM_PROMPT
+from feedback_agent.application.live_call import LiveFeedbackUseCase
+from feedback_agent.application.turns import telemetry_from_turns
+from feedback_agent.domain.enums import IsolationRoute, KrispBackend, SpeakerRole, VoicePipelineMode
+from feedback_agent.domain.models import TranscriptTurn
+from feedback_agent.ports.audio import AudioIsolator
+
+
+async def run_live_session(
+    *,
+    connection: SmallWebRTCConnection,
+    session_id: str,
+    route: IsolationRoute,
+    pipeline_mode: VoicePipelineMode,
+    isolator: AudioIsolator,
+    backend: KrispBackend,
+    api_key: str,
+    stt_model: str,
+    llm_model: str,
+    tts_model: str,
+    tts_voice: str,
+    realtime_model: str,
+    live: LiveFeedbackUseCase,
+) -> None:
+    pipeline, _report, route_processor, context, transport = build_feedback_pipeline(
+        mode=pipeline_mode,
+        route=route,
+        isolator=isolator,
+        api_key=api_key,
+        system_prompt=SYSTEM_PROMPT,
+        stt_model=stt_model,
+        llm_model=llm_model,
+        tts_model=tts_model,
+        tts_voice=tts_voice,
+        realtime_model=realtime_model,
+        webrtc_connection=connection,
+    )
+    if transport is None:
+        raise RuntimeError("live session requires a WebRTC transport")
+    observer = TranscriptObserver()
+    worker = PipelineWorker(pipeline, observers=[observer], idle_timeout_secs=180)  # type: ignore[arg-type]
+    runner = WorkerRunner(handle_sigint=False)
+
+    @transport.event_handler("on_client_connected")  # type: ignore[untyped-decorator]
+    async def _on_connected(_transport: object, _client: object) -> None:
+        context.add_message(
+            {"role": "developer", "content": "Greet the caller and ask how the product is going."}
+        )
+        await worker.queue_frames([LLMRunFrame()])
+
+    @transport.event_handler("on_client_disconnected")  # type: ignore[untyped-decorator]
+    async def _on_disconnected(_transport: object, _client: object) -> None:
+        await runner.cancel()
+
+    await runner.add_workers(worker)
+    try:
+        await runner.run()
+    finally:
+        turns = _turns(observer, route, pipeline_mode)
+        latency = (
+            route_processor.latency_ms_total / route_processor.frames_in
+            if route_processor.frames_in
+            else 0.0
+        )
+        telemetry = telemetry_from_turns(
+            turns=turns,
+            route=route,
+            pipeline_mode=pipeline_mode,
+            backend=backend,
+            latencies_ms=(latency,) if route_processor.frames_in else (),
+            frames_in=route_processor.frames_in,
+            frames_suppressed=route_processor.frames_suppressed,
+            failover_to_raw=bool(getattr(isolator, "used_fallback", False)),
+            failover_reason=str(getattr(isolator, "fallback_reason", "")),
+        )
+        await live.finalize(session_id, turns, telemetry)
+
+
+def _turns(
+    observer: TranscriptObserver,
+    route: IsolationRoute,
+    pipeline_mode: VoicePipelineMode,
+) -> tuple[TranscriptTurn, ...]:
+    built: list[TranscriptTurn] = []
+    for role_name, text in observer.turns:
+        role = SpeakerRole.CALLER if role_name == "caller" else SpeakerRole.AGENT
+        built.append(
+            TranscriptTurn(
+                turn_index=len(built),
+                role=role,
+                text=text,
+                route=route,
+                pipeline_mode=pipeline_mode,
+            )
+        )
+    return tuple(built)

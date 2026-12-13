@@ -1,0 +1,43 @@
+"""Voice isolation ports.
+
+``VoiceCleaner`` turns noisy PCM into cleaned PCM.
+``AudioIsolator`` decides which of those streams VAD and STT receive.
+"""
+
+from typing import Protocol
+
+from feedback_agent.domain.audio import AudioFrame, IsolationResult
+from feedback_agent.domain.enums import IsolationRoute, KrispBackend
+
+
+class VoiceCleaner(Protocol):
+    """One isolation engine. Cloud and local VIVA are interchangeable here."""
+
+    @property
+    def backend(self) -> KrispBackend: ...
+
+    async def clean(self, frame: AudioFrame) -> AudioFrame:
+        """Return a frame with the same rate, channel count, and sample count."""
+        ...
+
+    def clean_pcm(self, pcm16: bytes, sample_rate: int) -> bytes:
+        """Synchronous tap used by the VAD thread. Same sample count as ``pcm16``."""
+        ...
+
+
+class AudioIsolator(Protocol):
+    """A route: raw, mirrored isolation, or split path."""
+
+    @property
+    def route(self) -> IsolationRoute: ...
+
+    @property
+    def backend(self) -> KrispBackend: ...
+
+    async def isolate(self, frame: AudioFrame) -> IsolationResult:
+        """Return VAD and STT frames. Must not persist ``frame``."""
+        ...
+
+    def clean_for_vad(self, pcm16: bytes, sample_rate: int) -> bytes:
+        """PCM the turn detector should score. Split path cleans; raw does not."""
+        ...

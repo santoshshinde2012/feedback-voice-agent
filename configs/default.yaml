@@ -1,0 +1,23 @@
+server:
+  host: 127.0.0.1
+  port: 7865
+
+storage:
+  sqlite_path: data/feedback.db
+
+demo:
+  pace_ms: 280
+
+isolation:
+  default_route: krisp_split_path
+  krisp_backend: deterministic
+  cloud_model: VIVA-tel
+  suppression_level: 100
+
+pipeline:
+  default_mode: modular
+  stt_model: gpt-4o-mini-transcribe
+  llm_model: gpt-4o-mini
+  tts_model: gpt-realtime-2.1-mini
+  tts_voice: marin
+  realtime_model: gpt-realtime-2.1

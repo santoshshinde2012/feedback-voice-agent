@@ -1,0 +1,17 @@
+services:
+  feedback-studio:
+    build: .
+    ports:
+      - "127.0.0.1:7865:7865"
+    environment:
+      HOST: 0.0.0.0
+      PORT: "7865"
+      SQLITE_PATH: /app/data/feedback.db
+    volumes:
+      - feedback-data:/app/data
+    env_file:
+      - path: .env
+        required: false
+
+volumes:
+  feedback-data:

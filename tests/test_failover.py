@@ -1,0 +1,63 @@
+"""Krisp failures fall back to raw audio instead of ending the call."""
+
+from feedback_agent.adapters.isolators.failover import FailoverIsolator
+from feedback_agent.adapters.isolators.raw import RawPassThroughIsolator
+from feedback_agent.domain.audio import AudioFrame, IsolationResult, make_pcm
+from feedback_agent.domain.enums import IsolationRoute, KrispBackend
+from feedback_agent.domain.errors import IsolatorUnavailable
+
+
+class _Down:
+    route = IsolationRoute.KRISP_SPLIT_PATH
+    backend = KrispBackend.CLOUD
+
+    async def isolate(self, frame: AudioFrame) -> IsolationResult:
+        del frame
+        raise IsolatorUnavailable("upstream timed out")
+
+    def clean_for_vad(self, pcm16: bytes, sample_rate: int) -> bytes:
+        del pcm16, sample_rate
+        raise IsolatorUnavailable("upstream timed out")
+
+
+class _Slow:
+    route = IsolationRoute.KRISP_ISOLATION
+    backend = KrispBackend.CLOUD
+
+    async def isolate(self, frame: AudioFrame) -> IsolationResult:
+        import asyncio
+
+        del frame
+        await asyncio.sleep(1)
+        raise AssertionError("should have timed out")
+
+    def clean_for_vad(self, pcm16: bytes, sample_rate: int) -> bytes:
+        return pcm16
+
+
+async def test_unavailable_krisp_falls_back_to_raw() -> None:
+    frame = AudioFrame(pcm16=make_pcm(sample_rate=16000, speech=True), sample_rate=16000)
+    isolator = FailoverIsolator(_Down(), RawPassThroughIsolator(), timeout_s=0.2)
+    first = await isolator.isolate(frame)
+    assert isolator.used_fallback is True
+    assert isolator.fallback_reason == "unavailable"
+    assert first.stt_frame.pcm16 == frame.pcm16
+    second = await isolator.isolate(frame)
+    assert second.vad_frame.pcm16 == frame.pcm16
+    assert isolator.clean_for_vad(frame.pcm16, 16000) == frame.pcm16
+
+
+async def test_timeout_krisp_falls_back_to_raw() -> None:
+    frame = AudioFrame(pcm16=make_pcm(sample_rate=16000, speech=True), sample_rate=16000)
+    isolator = FailoverIsolator(_Slow(), RawPassThroughIsolator(), timeout_s=0.05)
+    result = await isolator.isolate(frame)
+    assert isolator.fallback_reason == "timeout"
+    assert result.stt_frame.pcm16 == frame.pcm16
+
+
+def test_failover_type_is_an_isolator() -> None:
+    isolator = FailoverIsolator(_Down(), RawPassThroughIsolator())
+    assert isolator.route is IsolationRoute.KRISP_SPLIT_PATH
+    assert isolator.backend is KrispBackend.CLOUD
+    assert isolator.clean_for_vad(b"\x00\x00", 16000) == b"\x00\x00"
+    assert isolator.used_fallback is True

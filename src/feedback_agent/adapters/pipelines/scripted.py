@@ -22,10 +22,14 @@ class ScriptedVoicePipeline:
         return pipeline_plan(self._mode, route)
 
     async def next_reply(self, history: Sequence[TranscriptTurn], user_text: str) -> str:
-        del user_text
+        """Speak the next scripted line.
+
+        The $0 demo passes that line as ``user_text``. An empty string keeps the
+        reply list this pipeline was built with, which the contract tests use.
+        """
         agent_turns = sum(1 for turn in history if turn.role is SpeakerRole.AGENT)
         index = min(agent_turns, len(self._replies) - 1)
-        line = self._replies[index]
+        line = user_text.strip() or self._replies[index]
         if _barge_since_last_agent(history):
             return f"Sorry, I heard someone else in the room. I am still with you. {line}"
         return line

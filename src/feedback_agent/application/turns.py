@@ -49,6 +49,11 @@ def telemetry_from_turns(
             leaked_words += len(phrase.split())
     clipped = sum(len(turn.clipped_words) for turn in turns)
     latency = sum(latencies_ms) / len(latencies_ms) if latencies_ms else 0.0
+    basis = (
+        "modeled"
+        if backend is KrispBackend.DETERMINISTIC and route is not IsolationRoute.RAW
+        else "measured"
+    )
     return CallTelemetry(
         leaked_background_words=leaked_words,
         false_barge_ins=sum(1 for turn in turns if turn.false_barge_in),
@@ -57,6 +62,7 @@ def telemetry_from_turns(
         agent_turns=sum(1 for turn in turns if turn.role is SpeakerRole.AGENT),
         bystander_turns=sum(1 for turn in turns if turn.role is SpeakerRole.BYSTANDER),
         isolation_latency_ms=latency,
+        isolation_latency_basis=basis,
         frames_in=frames_in,
         frames_suppressed=frames_suppressed,
         failover_to_raw=failover_to_raw,

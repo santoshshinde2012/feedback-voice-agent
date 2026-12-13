@@ -73,7 +73,7 @@ Order for the realtime pipeline:
 
 - **Raw** and **split** leave the downstream frame as the original microphone audio, so STT (or the realtime model) hears the caller plus the room.
 - **Isolation** replaces that frame with the cleaned bytes, so every later stage hears the cleaned stream.
-- **Split** installs `SplitPathVADAnalyzer`, which scores `clean_for_vad` instead of the original bytes. Background energy that the cleaner removes does not open a turn. The original samples still flow to STT.
+- **Split** installs `SplitPathVADAnalyzer`, which scores the cleaned samples `RouteAudioProcessor` already produced for that input frame. Background energy that the cleaner removes does not open a turn, and Krisp is not called a second time for the same samples. The original samples still flow to STT.
 
 A `TranscriptObserver` keeps finalized text only. Input audio frames are not copied into the feedback record.
 
@@ -87,7 +87,7 @@ A `TranscriptObserver` keeps finalized text only. Input audio frames are not cop
 
 ## $0 demo versus live
 
-`DemoFeedbackUseCase` always asks the registry for `KrispBackend.DETERMINISTIC`, then walks a fixed product-feedback script. Each span becomes a PCM frame with labels (`background`, `short`, `speech`). The deterministic cleaner silences background and short frames. `hear_span` turns that into leaked words, clipped words, or a false barge-in. The scripted pipeline supplies the agent lines, including an apology after a false barge-in, so the raw route sounds different from the other two. The rule extractor writes the report. No socket is opened.
+`DemoFeedbackUseCase` always asks the registry for `KrispBackend.DETERMINISTIC`, then walks one of three scripts (`noisy_cafe`, `open_office`, `quiet_checkout`). The audio route stays a separate argument. Deterministic isolation latency in those reports is a labeled modeled constant. A live Krisp cleaner records the measured `time.perf_counter()` duration instead. Each span becomes a PCM frame with labels (`background`, `short`, `speech`). The deterministic cleaner silences background and short frames. `hear_span` turns that into leaked words, clipped words, or a false barge-in. The scripted pipeline supplies the agent lines, including an apology after a false barge-in, so the raw route sounds different from the other two. The rule extractor writes the report. No socket is opened.
 
 `LiveFeedbackUseCase` refuses to open a session until `OPENAI_API_KEY` is set, and refuses a Krisp route until `KRISP_BACKEND` is `cloud` or `viva` with the matching credential. The Pipecat runner finalizes the same record shape.
 

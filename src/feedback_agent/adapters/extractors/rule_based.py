@@ -16,10 +16,13 @@ _SCORE_WORDS = {
 _PRAISE = ("smooth", "like", "love", "easy", "great", "fast")
 _PAIN = ("freeze", "freezes", "frozen", "crash", "bug", "slow", "force quit")
 _AREAS = (
+    ("checkout", ("checkout", "purchase")),
+    ("reporting", ("analytics", "workspace export", "dashboard")),
     ("login", ("login", "fingerprint", "password")),
     ("transfers", ("transfer", "payment", "wire")),
     ("accounts", ("balance", "card")),
 )
+_SCORE_TOKEN = r"1|2|3|4|5|one|two|three|four|five"
 
 
 class RuleBasedFeedbackExtractor:
@@ -84,16 +87,40 @@ def _caller_text(turns: Sequence[TranscriptTurn]) -> str:
 
 
 def _csat(lowered: str) -> int:
+    """Read an explicit rating. Incidental numbers such as "three months" are ignored."""
     found: list[tuple[int, int]] = []
-    for match in re.finditer(r"\b([1-5])\b", lowered):
-        found.append((match.start(), int(match.group(1))))
-    for word, score in _SCORE_WORDS.items():
-        for match in re.finditer(rf"\b{word}\b", lowered):
-            found.append((match.start(), score))
+    patterns = (
+        rf"\b(?:give|gave)\s+it\s+(?:a\s+)?({_SCORE_TOKEN})\b",
+        rf"\b(?:rate|rated|rating|score|scored)\s+(?:it\s+)?(?:a\s+)?({_SCORE_TOKEN})\b",
+        rf"\b(?:satisfaction|csat|satisfied)\b\s+(?:is\s+|was\s+|of\s+)?({_SCORE_TOKEN})\b",
+        rf"\b({_SCORE_TOKEN})\s+out of\s+(?:5|five)\b",
+    )
+    for pattern in patterns:
+        for match in re.finditer(pattern, lowered):
+            found.append((match.start(1), _score_value(match.group(1))))
+    cursor = 0
+    for chunk in re.split(r"[.!?]+", lowered):
+        index = lowered.find(chunk, cursor)
+        if index < 0:
+            continue
+        cursor = index + len(chunk)
+        tokens = chunk.strip().split()
+        if len(tokens) == 1 and _is_score_token(tokens[0]):
+            found.append((index, _score_value(tokens[0])))
     if not found:
         return 3
     found.sort()
     return found[-1][1]
+
+
+def _is_score_token(token: str) -> bool:
+    return token in _SCORE_WORDS or token in {"1", "2", "3", "4", "5"}
+
+
+def _score_value(token: str) -> int:
+    if token.isdigit():
+        return int(token)
+    return _SCORE_WORDS[token]
 
 
 def _area(lowered: str) -> str:

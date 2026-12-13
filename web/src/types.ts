@@ -1,5 +1,6 @@
 export type RouteId = "raw" | "krisp_isolation" | "krisp_split_path";
 export type PipelineId = "modular" | "realtime";
+export type ScenarioId = "noisy_cafe" | "open_office" | "quiet_checkout";
 export type CallState = "idle" | "connecting" | "listening" | "speaking" | "extracting" | "saved" | "error";
 
 export interface RouteInfo {
@@ -64,6 +65,7 @@ export interface Telemetry {
   agent_turns: number;
   bystander_turns: number;
   isolation_latency_ms: number;
+  isolation_latency_basis?: "modeled" | "measured";
   frames_in: number;
   frames_suppressed: number;
   failover_to_raw: boolean;

@@ -13,6 +13,7 @@ from pipecat.frames.frames import (
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
+from feedback_agent.adapters.pipecat_runtime.cleaned_audio import CleanedFrameShare
 from feedback_agent.domain.audio import AudioFrame
 from feedback_agent.domain.enums import IsolationRoute
 from feedback_agent.ports.audio import AudioIsolator
@@ -21,9 +22,16 @@ from feedback_agent.ports.audio import AudioIsolator
 class RouteAudioProcessor(FrameProcessor):
     """Apply the isolator. Isolation replaces the frame. Split and raw keep it for STT."""
 
-    def __init__(self, isolator: AudioIsolator, **kwargs: object) -> None:
+    def __init__(
+        self,
+        isolator: AudioIsolator,
+        *,
+        share: CleanedFrameShare | None = None,
+        **kwargs: object,
+    ) -> None:
         super().__init__(name=f"route.{isolator.route.value}", **kwargs)  # type: ignore[arg-type]
         self._isolator = isolator
+        self._share = share
         self.frames_in = 0
         self.frames_suppressed = 0
         self.latency_ms_total = 0.0
@@ -32,8 +40,9 @@ class RouteAudioProcessor(FrameProcessor):
         await super().process_frame(frame, direction)
         if direction == FrameDirection.DOWNSTREAM and isinstance(frame, InputAudioRawFrame):
             self.frames_in += 1
+            source = bytes(frame.audio)
             domain_frame = AudioFrame(
-                pcm16=frame.audio,
+                pcm16=source,
                 sample_rate=frame.sample_rate or 16000,
                 channels=frame.num_channels or 1,
             )
@@ -41,6 +50,8 @@ class RouteAudioProcessor(FrameProcessor):
             self.latency_ms_total += result.latency_ms
             if result.suppressed:
                 self.frames_suppressed += 1
+            if self._share is not None:
+                self._share.publish(source, result.vad_frame.pcm16)
             if self._isolator.route is IsolationRoute.KRISP_ISOLATION:
                 frame.audio = result.stt_frame.pcm16
         await self.push_frame(frame, direction)

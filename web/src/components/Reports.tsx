@@ -89,6 +89,9 @@ export function Reports({
           </select>
           <button type="submit" className="ghost">Search</button>
           <button type="button" className="ghost" onClick={() => { setDraft(""); onQuery({ route: "", pipeline: "", sentiment: "", q: "" }); }}>Reset</button>
+          <a className="ghost" href={csvHref(query)} onClick={() => notify("CSV download started")}>
+            <Download size={14} /> Export CSV
+          </a>
         </form>
       </Widget>
 
@@ -180,6 +183,16 @@ function reportMarkdown(record: FeedbackRecord): string {
   const pains = record.pain_points.map((item) => `- ${item}`).join("\n");
   const actions = record.action_items.map((item) => `- ${item}`).join("\n");
   return `# ${record.product_area}\n\n${record.summary}\n\n## Pain points\n${pains}\n\n## Follow-up actions\n${actions}\n`;
+}
+
+function csvHref(query: { route: string; pipeline: string; sentiment: string; q: string }): string {
+  const params = new URLSearchParams();
+  if (query.route) params.set("route", query.route);
+  if (query.pipeline) params.set("pipeline", query.pipeline);
+  if (query.sentiment) params.set("sentiment", query.sentiment);
+  if (query.q) params.set("q", query.q);
+  const text = params.toString();
+  return text ? `/api/sessions/export.csv?${text}` : "/api/sessions/export.csv";
 }
 
 function labelRoute(route: string): string {

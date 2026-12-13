@@ -1,14 +1,14 @@
 import { Copy, Mic, MicOff, Phone, PhoneOff, Sparkles } from "lucide-react";
 import { copyText } from "../api";
 import { useStudioCall } from "../hooks/useStudioCall";
-import type { CallState, FeedbackRecord, PipelineId, RouteId, StudioConfig } from "../types";
+import type { CallState, FeedbackRecord, PipelineId, RouteId, ScenarioId, StudioConfig } from "../types";
 import { Transcript } from "./Transcript";
 import { Widget } from "./Widget";
 
-const SCENARIOS: { title: string; route: RouteId }[] = [
-  { title: "Noisy Café", route: "raw" },
-  { title: "Open Office", route: "krisp_isolation" },
-  { title: "Quiet Checkout", route: "krisp_split_path" },
+const SCENARIOS: { id: ScenarioId; title: string }[] = [
+  { id: "noisy_cafe", title: "Noisy Café" },
+  { id: "open_office", title: "Open Office" },
+  { id: "quiet_checkout", title: "Quiet Checkout" },
 ];
 
 export function Studio({
@@ -40,13 +40,14 @@ export function Studio({
     live,
     guidance,
     report,
+    scenario,
     liveReason,
     running,
     runDemo,
     runLive,
     endCall,
     toggleMute,
-  } = useStudioCall({ config, route, pipeline, onRoute, onSaved, notify });
+  } = useStudioCall({ config, route, pipeline, onSaved, notify });
 
   const routeLabel = route === "raw" ? "Raw Mic" : route === "krisp_isolation" ? "Krisp Isolation" : "Krisp Split Path";
 
@@ -111,7 +112,14 @@ export function Studio({
         </div>
         <div className="chip-row" aria-label="Guided demo scenarios">
           {SCENARIOS.map((item) => (
-            <button key={item.route} type="button" className="chip" disabled={running} onClick={() => void runDemo(item.route)}>
+            <button
+              key={item.id}
+              type="button"
+              className={scenario === item.id ? "chip on" : "chip"}
+              aria-pressed={scenario === item.id}
+              disabled={running}
+              onClick={() => void runDemo(item.id)}
+            >
               {item.title}
             </button>
           ))}
@@ -173,11 +181,17 @@ export function Studio({
           <div><dt>Leaked words</dt><dd className="num">{counters.leaked}</dd></div>
           <div><dt>False barge-ins</dt><dd className="num">{counters.bargeIns}</dd></div>
           <div><dt>Clipped words</dt><dd className="num">{counters.clipped}</dd></div>
-          <div><dt>Isolation latency</dt><dd className="num latency">{counters.latency.toFixed(1)} ms</dd></div>
+          <div><dt>{latencyLabel(counters.latencyBasis)}</dt><dd className="num latency">{counters.latency.toFixed(1)} ms</dd></div>
         </dl>
       </Widget>
     </div>
   );
+}
+
+function latencyLabel(basis: string): string {
+  if (basis === "modeled") return "Modeled latency";
+  if (basis === "measured") return "Measured latency";
+  return "Isolation latency";
 }
 
 function labelState(state: CallState): string {

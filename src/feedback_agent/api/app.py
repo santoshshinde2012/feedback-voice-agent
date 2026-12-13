@@ -37,7 +37,7 @@ from feedback_agent.domain.catalog import (
     ROUTE_COMPARISON,
     pipeline_stages,
 )
-from feedback_agent.domain.enums import IsolationRoute, Sentiment, VoicePipelineMode
+from feedback_agent.domain.enums import DemoScenarioId, IsolationRoute, Sentiment, VoicePipelineMode
 from feedback_agent.domain.errors import LiveNotConfigured, NotFoundError, OfferRejected
 from feedback_agent.domain.models import FeedbackFilter, SessionEvent
 from feedback_agent.observability import configure_logging, request_id_var
@@ -51,6 +51,7 @@ class DemoBody(BaseModel):
 
     route: IsolationRoute
     pipeline: VoicePipelineMode
+    scenario_id: DemoScenarioId = DemoScenarioId.NOISY_CAFE
     pace_ms: int | None = Field(default=None, ge=0, le=10_000)
     wait: bool = False
 
@@ -161,7 +162,10 @@ def create_app(services: StudioServices) -> FastAPI:
         pace = services.config.demo_pace_ms if body.pace_ms is None else body.pace_ms
         if body.wait:
             record = await services.demo.run(
-                route=body.route, pipeline_mode=body.pipeline, pace_ms=pace
+                route=body.route,
+                pipeline_mode=body.pipeline,
+                pace_ms=pace,
+                scenario_id=body.scenario_id,
             )
             return {
                 "session_id": record.session_id,
@@ -177,6 +181,7 @@ def create_app(services: StudioServices) -> FastAPI:
                     pipeline_mode=body.pipeline,
                     pace_ms=pace,
                     session_id=session_id,
+                    scenario_id=body.scenario_id,
                 )
             except Exception as exc:
                 logger.error("demo session failed error_type=%s", type(exc).__name__)
@@ -229,27 +234,33 @@ def create_app(services: StudioServices) -> FastAPI:
         q: str = "",
     ) -> dict[str, Any]:
         enforce_local_control(request)
-        try:
-            query = FeedbackFilter(
-                limit=min(max(limit, 1), 200),
-                route=IsolationRoute(route) if route else None,
-                pipeline=VoicePipelineMode(pipeline) if pipeline else None,
-                sentiment=Sentiment(sentiment) if sentiment else None,
-                keyword=q[:80],
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail="Unknown filter.") from exc
+        query = _parse_filter(limit, route, pipeline, sentiment, q)
         records = await services.query.search(query)
         return {"sessions": [record.model_dump(mode="json") for record in records]}
+
+    @app.get("/api/sessions/export.csv")
+    async def export_sessions_csv(
+        request: Request,
+        limit: int = 200,
+        route: str | None = None,
+        pipeline: str | None = None,
+        sentiment: str | None = None,
+        q: str = "",
+    ) -> Response:
+        enforce_local_control(request)
+        query = _parse_filter(limit, route, pipeline, sentiment, q)
+        filename, body = await services.export.as_csv(query)
+        return _download(filename, body, "text/csv; charset=utf-8")
+
+    @app.get("/api/sessions/{session_id}")
+    async def get_session(session_id: str, request: Request) -> dict[str, Any]:
+        enforce_local_control(request)
+        return await _saved_record(services, session_id)
 
     @app.get("/api/feedback/{session_id}")
     async def get_feedback(session_id: str, request: Request) -> dict[str, Any]:
         enforce_local_control(request)
-        try:
-            record = await services.query.get(session_id)
-        except NotFoundError as exc:
-            raise HTTPException(status_code=404, detail="No feedback for that session.") from exc
-        return record.model_dump(mode="json")
+        return await _saved_record(services, session_id)
 
     @app.get("/api/feedback/{session_id}/export.md")
     async def export_md(session_id: str, request: Request) -> Response:
@@ -306,6 +317,33 @@ def create_app(services: StudioServices) -> FastAPI:
 
     _mount_studio(app)
     return app
+
+
+def _parse_filter(
+    limit: int,
+    route: str | None,
+    pipeline: str | None,
+    sentiment: str | None,
+    keyword: str,
+) -> FeedbackFilter:
+    try:
+        return FeedbackFilter(
+            limit=min(max(limit, 1), 200),
+            route=IsolationRoute(route) if route else None,
+            pipeline=VoicePipelineMode(pipeline) if pipeline else None,
+            sentiment=Sentiment(sentiment) if sentiment else None,
+            keyword=keyword[:80],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Unknown filter.") from exc
+
+
+async def _saved_record(services: StudioServices, session_id: str) -> dict[str, Any]:
+    try:
+        record = await services.query.get(session_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail="No feedback for that session.") from exc
+    return record.model_dump(mode="json")
 
 
 def _limit(request: Request, limiter: SlidingWindowLimiter, name: str) -> None:

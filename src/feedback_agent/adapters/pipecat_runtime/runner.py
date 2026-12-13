@@ -1,6 +1,7 @@
 """Run one live WebRTC call and persist text only when it ends."""
 
 from pipecat.frames.frames import LLMRunFrame
+from pipecat.observers.base_observer import BaseObserver
 from pipecat.pipeline.worker import PipelineWorker
 from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 from pipecat.workers.runner import WorkerRunner
@@ -47,7 +48,11 @@ async def run_live_session(
     if transport is None:
         raise RuntimeError("live session requires a WebRTC transport")
     observer = TranscriptObserver()
-    worker = PipelineWorker(pipeline, observers=[observer], idle_timeout_secs=180)  # type: ignore[arg-type]
+    observers: list[BaseObserver] = [observer]
+    rtvi_observer = _rtvi_observer(pipeline)
+    if rtvi_observer is not None:
+        observers.append(rtvi_observer)
+    worker = PipelineWorker(pipeline, observers=observers, idle_timeout_secs=180)  # type: ignore[arg-type]
     runner = WorkerRunner(handle_sigint=False)
 
     @transport.event_handler("on_client_connected")  # type: ignore[untyped-decorator]
@@ -83,6 +88,23 @@ async def run_live_session(
             failover_reason=str(getattr(isolator, "fallback_reason", "")),
         )
         await live.finalize(session_id, turns, telemetry)
+
+
+def _rtvi_observer(pipeline: object) -> BaseObserver | None:
+    """Pair the assembled RTVI processor with the observer that emits transcripts."""
+    try:
+        from pipecat.processors.frameworks.rtvi import RTVIProcessor
+    except ImportError:  # pragma: no cover - present in the pinned Pipecat release
+        return None
+    processors = getattr(pipeline, "processors", None)
+    if not isinstance(processors, list):
+        return None
+    for processor in processors:
+        if isinstance(processor, RTVIProcessor):
+            created = processor.create_rtvi_observer()
+            if isinstance(created, BaseObserver):
+                return created
+    return None
 
 
 def _turns(

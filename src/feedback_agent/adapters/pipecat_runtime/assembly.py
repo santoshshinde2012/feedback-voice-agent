@@ -24,6 +24,7 @@ from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
 from pydantic import BaseModel, ConfigDict
 
+from feedback_agent.adapters.pipecat_runtime.cleaned_audio import CleanedFrameShare
 from feedback_agent.adapters.pipecat_runtime.processors import RouteAudioProcessor
 from feedback_agent.adapters.pipecat_runtime.vad import EnergyVADAnalyzer, SplitPathVADAnalyzer
 from feedback_agent.domain.catalog import pipeline_plan
@@ -84,9 +85,10 @@ def build_feedback_pipeline(
         incoming = PassThroughProcessor("transport.input")
         outgoing = PassThroughProcessor("transport.output")
 
-    route_processor = RouteAudioProcessor(isolator)
+    share = CleanedFrameShare() if route is IsolationRoute.KRISP_SPLIT_PATH else None
+    route_processor = RouteAudioProcessor(isolator, share=share)
     vad = (
-        SplitPathVADAnalyzer(isolator)
+        SplitPathVADAnalyzer(isolator, share=share)
         if route is IsolationRoute.KRISP_SPLIT_PATH
         else EnergyVADAnalyzer()
     )
@@ -95,7 +97,11 @@ def build_feedback_pipeline(
         context,
         user_params=LLMUserAggregatorParams(vad_analyzer=vad),
     )
-    stages: list[FrameProcessor] = [incoming, route_processor]
+    stages: list[FrameProcessor] = [incoming]
+    rtvi = _rtvi_processor()
+    if rtvi is not None:
+        stages.append(rtvi)
+    stages.append(route_processor)
     if mode is VoicePipelineMode.MODULAR:
         stages.extend(
             [
@@ -125,13 +131,7 @@ def build_feedback_pipeline(
             settings=OpenAIRealtimeLLMService.Settings(
                 model=realtime_model,
                 system_instruction=system_prompt,
-                session_properties=SessionProperties(
-                    audio=AudioConfiguration(
-                        input=AudioInput(
-                            transcription=InputAudioTranscription(model=stt_model),
-                        )
-                    )
-                ),
+                session_properties=_realtime_session(route=route, stt_model=stt_model),
             ),
         )
         stages.extend([user_aggregator, realtime, outgoing, assistant_aggregator])
@@ -146,3 +146,30 @@ def build_feedback_pipeline(
         uses_separate_stt_llm_tts=mode is VoicePipelineMode.MODULAR,
     )
     return cast(object, pipeline), report, route_processor, context, transport
+
+
+def _realtime_session(*, route: IsolationRoute, stt_model: str) -> SessionProperties:
+    """Build the OpenAI Realtime session.
+
+    Split path already runs Krisp-cleaned local VAD. ``turn_detection=False``
+    tells this Pipecat version to leave barge-in to that local analyzer.
+    The field serializes to JSON null. Other routes keep the server default.
+    """
+    turn_detection: bool | None = False if route is IsolationRoute.KRISP_SPLIT_PATH else None
+    return SessionProperties(
+        audio=AudioConfiguration(
+            input=AudioInput(
+                transcription=InputAudioTranscription(model=stt_model),
+                turn_detection=turn_detection,
+            )
+        )
+    )
+
+
+def _rtvi_processor() -> FrameProcessor | None:
+    """Include RTVI when this Pipecat build ships it, so live transcripts reach the browser."""
+    try:
+        from pipecat.processors.frameworks.rtvi import RTVIProcessor
+    except ImportError:  # pragma: no cover - present in the pinned Pipecat release
+        return None
+    return RTVIProcessor(name="rtvi")

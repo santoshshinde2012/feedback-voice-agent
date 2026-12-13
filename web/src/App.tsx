@@ -1,10 +1,12 @@
-import { AudioLines, LayoutDashboard, Menu, Waypoints, X } from "lucide-react";
+import { AudioLines, LayoutDashboard, Menu, Moon, Plus, Sun, Waypoints, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { fetchConfig, fetchFeedback, fetchStats } from "./api";
 import { Reports } from "./components/Reports";
 import { Studio } from "./components/Studio";
 import { SystemView } from "./components/System";
 import type { FeedbackRecord, FeedbackStats, PipelineId, RouteId, StudioConfig, Workspace } from "./types";
+
+type Theme = "light" | "dark";
 
 export function App() {
   const [config, setConfig] = useState<StudioConfig | null>(null);
@@ -16,8 +18,16 @@ export function App() {
   const [route, setRoute] = useState<RouteId>("krisp_split_path");
   const [pipeline, setPipeline] = useState<PipelineId>("modular");
   const [navOpen, setNavOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const [toast, setToast] = useState("");
   const [query, setQuery] = useState({ route: "", pipeline: "", sentiment: "", q: "" });
+  const [sessionKey, setSessionKey] = useState(0);
+  const [theme, setTheme] = useState<Theme>(() => readTheme());
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("feedback-studio-theme", theme);
+  }, [theme]);
 
   useEffect(() => {
     void reload().catch((err: unknown) => {
@@ -56,20 +66,20 @@ export function App() {
   function show(next: Workspace) {
     setView(next);
     setNavOpen(false);
-    const path = next === "studio" ? "/" : `/${next}`;
-    window.history.pushState({}, "", path);
+    window.history.pushState({}, "", next === "studio" ? "/" : `/${next}`);
   }
 
   function notify(message: string) {
     setToast(message);
   }
 
+  function openReport(id: string) {
+    setSelectedId(id);
+    show("reports");
+  }
+
   if (error) {
-    return (
-      <main className="boot">
-        <p className="guidance">{error}</p>
-      </main>
-    );
+    return <main className="boot"><p className="guidance">{error}</p></main>;
   }
   if (!config) {
     return (
@@ -82,9 +92,11 @@ export function App() {
   }
 
   const liveReady = config.openai_configured;
+  const krispReady = config.krisp_cloud_configured || config.krisp_viva_configured;
+  const count = stats?.total_calls ?? records.length;
 
   return (
-    <div className={navOpen ? "app nav-open" : "app"}>
+    <div className={`${navOpen ? "app nav-open" : "app"}${collapsed ? " rail-collapsed" : ""}`}>
       <button
         type="button"
         className="menu"
@@ -94,33 +106,61 @@ export function App() {
       >
         {navOpen ? <X size={18} /> : <Menu size={18} />}
       </button>
-      <aside className="sidebar" aria-label="Workspaces">
-        <div className="brand">
-          <span className="mark" aria-hidden="true">F</span>
-          <div>
-            <strong>Feedback</strong>
-            <p>Voice studio</p>
+      <aside className="rail" aria-label="Workspaces">
+        <div className="brand-row">
+          <span className="spark" aria-hidden="true">✦</span>
+          <div className="brand-copy hide-collapsed">
+            <strong>Feedback Voice Studio</strong>
+            <span>Enterprise workspace</span>
           </div>
+          <button type="button" className="icon-btn" aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} onClick={() => setCollapsed((value) => !value)}>
+            <Menu size={18} />
+          </button>
         </div>
+        <button type="button" className="new-session" onClick={() => { setSessionKey((value) => value + 1); show("studio"); }}>
+          <Plus size={16} /> <span className="hide-collapsed">New Session</span>
+        </button>
         <nav>
           <button type="button" className={view === "studio" ? "on" : ""} onClick={() => show("studio")}>
-            <AudioLines size={18} /> Studio
+            <AudioLines size={18} /> <span className="hide-collapsed">Voice Studio</span>
           </button>
           <button type="button" className={view === "reports" ? "on" : ""} onClick={() => show("reports")}>
-            <LayoutDashboard size={18} /> Reports
+            <LayoutDashboard size={18} /> <span className="hide-collapsed">Feedback Reports</span>
+            <span className="badge hide-collapsed">{count}</span>
           </button>
           <button type="button" className={view === "system" ? "on" : ""} onClick={() => show("system")}>
-            <Waypoints size={18} /> System
+            <Waypoints size={18} /> <span className="hide-collapsed">System & Architecture</span>
           </button>
         </nav>
-        <p className={liveReady ? "ready live" : "ready"} role="status" aria-label="System readiness">
-          <span className="dot" aria-hidden="true" />
-          {liveReady ? "Live ready" : "Demo mode"}
-        </p>
+        <div className="recent hide-collapsed">
+          <h2>Recent sessions</h2>
+          {records.slice(0, 6).map((record) => (
+            <button key={record.session_id} type="button" className={selectedId === record.session_id && view === "reports" ? "on" : ""} onClick={() => openReport(record.session_id)}>
+              {record.product_area}
+              <small className="num">{record.csat_score}/5 · {record.session_id.slice(0, 8)}</small>
+            </button>
+          ))}
+          {records.length === 0 ? <p className="muted">No sessions yet.</p> : null}
+        </div>
+        <div className="rail-foot">
+          <button type="button" className="theme-toggle" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
+            {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+            <span className="hide-collapsed">{theme === "dark" ? "Light theme" : "Dark theme"}</span>
+          </button>
+          <p className="ready" role="status" aria-label="System readiness">
+            <span className="dots" aria-hidden="true">
+              <i className={liveReady ? "ok" : ""} title="OpenAI" />
+              <i className={krispReady ? "ok" : ""} title="Krisp" />
+              <i className="ok" title="Privacy" />
+            </span>
+            <span className="hide-collapsed">{liveReady ? "Live ready" : "Demo mode"}</span>
+          </p>
+        </div>
       </aside>
       <main>
         {view === "studio" ? (
           <Studio
+            key={sessionKey}
             config={config}
             route={route}
             pipeline={pipeline}
@@ -150,11 +190,7 @@ export function App() {
         ) : null}
         {view === "system" ? <SystemView config={config} route={route} pipeline={pipeline} /> : null}
       </main>
-      {toast ? (
-        <div className="toast" role="status" aria-live="polite">
-          {toast}
-        </div>
-      ) : null}
+      {toast ? <div className="toast" role="status" aria-live="polite">{toast}</div> : null}
     </div>
   );
 }
@@ -163,4 +199,12 @@ function viewFromPath(path: string): Workspace {
   if (path.startsWith("/reports")) return "reports";
   if (path.startsWith("/system") || path.startsWith("/architecture")) return "system";
   return "studio";
+}
+
+function readTheme(): Theme {
+  try {
+    return localStorage.getItem("feedback-studio-theme") === "dark" ? "dark" : "light";
+  } catch {
+    return "light";
+  }
 }

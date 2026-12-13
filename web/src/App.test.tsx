@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { App } from "./App";
 import type { StudioConfig } from "./types";
 
@@ -44,29 +44,16 @@ const config: StudioConfig = {
     },
   ],
   pipelines: [
-    {
-      pipeline: "modular",
-      title: "STT + LLM + TTS",
-      shape: "Separate stages",
-      why: "Lowest cost",
-      cost: "About $0.03 to $0.08 for a 3-minute call",
-    },
-    {
-      pipeline: "realtime",
-      title: "Realtime API",
-      shape: "Speech to speech",
-      why: "Lowest latency",
-      cost: "Higher than the modular pipeline",
-    },
+    { pipeline: "modular", title: "STT + LLM + TTS", shape: "Separate stages", why: "Lowest cost", cost: "About $0.03 to $0.08" },
+    { pipeline: "realtime", title: "Realtime API", shape: "Speech to speech", why: "Lowest latency", cost: "Higher" },
   ],
   budget: [],
-  plans: {
-    modular: ["transport.input", "stt", "llm", "tts"],
-    realtime: ["transport.input", "realtime"],
-  },
+  plans: { modular: ["transport.input", "stt", "llm", "tts"], realtime: ["transport.input", "realtime"] },
 };
 
 beforeEach(() => {
+  localStorage.clear();
+  document.documentElement.dataset.theme = "light";
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
@@ -76,10 +63,7 @@ beforeEach(() => {
         : url.includes("/api/feedback")
           ? { sessions: [] }
           : config;
-      return new Response(JSON.stringify(body), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
+      return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
     }),
   );
 });
@@ -88,12 +72,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("shows the studio routes, demo call, and demo mode", async () => {
+it("shows the Gemini studio, demo call, and theme toggle", async () => {
   render(<App />);
-  expect(await screen.findByRole("button", { name: /krisp split path/i })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /krisp isolation/i })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /raw audio/i })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /start demo call/i })).toBeEnabled();
+  expect(await screen.findByRole("button", { name: "Krisp Split Path" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Krisp Isolation" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Raw mic" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /run \$0 demo call/i })).toBeEnabled();
+  expect(screen.getByRole("button", { name: /noisy café bug report/i })).toBeEnabled();
   expect(screen.getByRole("status", { name: /system readiness/i })).toHaveTextContent(/demo mode/i);
-  expect(screen.getByRole("columnheader", { name: /vad hears/i })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /dark theme/i }));
+  expect(document.documentElement.dataset.theme).toBe("dark");
+  expect(localStorage.getItem("feedback-studio-theme")).toBe("dark");
 });

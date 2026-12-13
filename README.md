@@ -77,7 +77,7 @@ make setup
 make app
 ```
 
-Open `http://127.0.0.1:7865`. Pick Raw, Krisp Isolation, or Krisp Split Path. Pick STT + LLM + TTS or Realtime. Press **Run $0 demo call**. The transcript highlights leaked background words, false barge-ins, and clipped words. Counters update as the call plays. Open **Reports** and download Markdown or JSON.
+Open `http://127.0.0.1:7865`. Pick Raw mic, Krisp Isolation, or Krisp Split Path. Pick Modular STT→LLM→TTS or OpenAI Realtime. Press **Run $0 Demo Call**, or one of the guided scenario cards. The transcript highlights leaked background words, false barge-ins, and clipped words. Open **Feedback Reports** and download Markdown or JSON. A dark theme toggle sits at the bottom of the sidebar.
 
 You do not need a `.env` file for this path. `configs/default.yaml` already selects the deterministic cleaner and the modular pipeline.
 
@@ -106,7 +106,7 @@ make live-agent
 
 `make live-agent` is the same server as `make app`, and it exits if `OPENAI_API_KEY` is missing. In the studio, **Start live call** connects the browser with `@pipecat-ai/small-webrtc-transport` to `POST /api/webrtc/offer`. Raw live calls need only the OpenAI key. Krisp routes also need the matching backend. If Krisp times out or is unreachable during a live call, the call continues on raw audio and the report records that failover. Setup notes for the SDK and the websocket are in `docs/live-setup.md`.
 
-The studio has three workspaces: Feedback Studio, Reports, and System. Reports can be searched and filtered by route, pipeline, sentiment, and keyword. System shows provider readiness as booleans only.
+The studio has three workspaces: Voice Studio, Feedback Reports, and System & Architecture. Reports can be searched and filtered by route, pipeline, sentiment, and keyword. System shows provider readiness as booleans only.
 
 Control endpoints (demo, live, WebRTC, and saved reports) accept loopback clients only, and they reject a cross-site `Origin`.
 

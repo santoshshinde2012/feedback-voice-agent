@@ -8,7 +8,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@fontsource/source-sans-3": "^5.2.5",
+    "@fontsource/ibm-plex-mono": "^5.2.5",
+    "@fontsource/plus-jakarta-sans": "^5.2.5",
     "lucide-react": "^0.468.0",
     "@pipecat-ai/client-js": "~1.19.0",
     "@pipecat-ai/small-webrtc-transport": "^1.12.0",

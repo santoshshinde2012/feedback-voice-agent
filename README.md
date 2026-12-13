@@ -77,7 +77,7 @@ make setup
 make app
 ```
 
-Open `http://127.0.0.1:7865`. Pick Raw mic, Krisp Isolation, or Krisp Split Path. Pick Modular STT→LLM→TTS or OpenAI Realtime. Press **Run $0 Demo Call**, or one of the guided scenario cards. The transcript highlights leaked background words, false barge-ins, and clipped words. Open **Feedback Reports** and download Markdown or JSON. A dark theme toggle sits at the bottom of the sidebar.
+Open `http://127.0.0.1:7865`. The studio is a 12-column widget grid. Pick Krisp Split Path, Krisp Isolation, or Raw Mic, then Modular STT→LLM→TTS or OpenAI Realtime. Press **Run $0 Demo Call**, or a scenario chip (Noisy Café, Open Office, Quiet Checkout). The transcript highlights leaked background words, false barge-ins, and clipped words. Open **Feedback Reports** and download Markdown or JSON. A dark theme toggle sits at the bottom of the sidebar.
 
 You do not need a `.env` file for this path. `configs/default.yaml` already selects the deterministic cleaner and the modular pipeline.
 

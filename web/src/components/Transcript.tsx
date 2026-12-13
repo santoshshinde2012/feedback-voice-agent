@@ -3,7 +3,7 @@ import type { TranscriptTurn } from "../types";
 
 export function Transcript({ turns, receivedAt }: { turns: TranscriptTurn[]; receivedAt?: Record<number, string> }) {
   if (turns.length === 0) {
-    return <p className="muted">The conversation appears here, one turn at a time.</p>;
+    return <p className="empty-copy">The conversation appears here, one turn at a time.</p>;
   }
   return (
     <ol className="bubbles" aria-label="Transcript">

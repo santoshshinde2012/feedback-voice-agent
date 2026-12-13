@@ -76,9 +76,9 @@ it("shows the Gemini studio, demo call, and theme toggle", async () => {
   render(<App />);
   expect(await screen.findByRole("button", { name: "Krisp Split Path" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Krisp Isolation" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Raw mic" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Raw Mic" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /run \$0 demo call/i })).toBeEnabled();
-  expect(screen.getByRole("button", { name: /noisy café bug report/i })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Noisy Café" })).toBeEnabled();
   expect(screen.getByRole("status", { name: /system readiness/i })).toHaveTextContent(/demo mode/i);
   fireEvent.click(screen.getByRole("button", { name: /dark theme/i }));
   expect(document.documentElement.dataset.theme).toBe("dark");

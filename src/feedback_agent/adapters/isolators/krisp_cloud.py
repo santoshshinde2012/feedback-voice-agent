@@ -147,6 +147,13 @@ class HttpxKrispCloudTransport:
                 await self._open(session_token, hello)
             return await self._pipeline(frames)
 
+    async def open_session(self, *, api_key: str, hello: dict[str, object]) -> None:
+        """Mint a token and finish the websocket hello before any audio frame."""
+        async with self._lock:
+            if self._needs_session(hello):
+                token = await self.session_token(api_key)
+                await self._open(token, hello)
+
     async def stream_frames(
         self,
         *,
@@ -254,6 +261,18 @@ class KrispCloudVoiceCleaner:
         self._token: str | None = None
         self._token_minted_at = 0.0
         self._loop: asyncio.AbstractEventLoop | None = None
+
+    async def connect(self) -> None:
+        """Warm the Cloud socket. The first live frame then only sends audio."""
+        hello = hello_message(
+            model=self._model,
+            sample_rate=16000,
+            suppression_level=self._suppression_level,
+        )
+        opener = getattr(self._transport, "open_session", None)
+        if opener is None:
+            return
+        await opener(api_key=self._api_key, hello=hello)
 
     def attach_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         """Let the VAD thread hop back onto the loop that owns the socket."""

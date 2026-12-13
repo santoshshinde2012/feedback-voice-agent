@@ -47,6 +47,76 @@ async def test_unavailable_krisp_falls_back_to_raw() -> None:
     assert isolator.clean_for_vad(frame.pcm16, 16000) == frame.pcm16
 
 
+async def test_slow_handshake_uses_the_connect_budget_not_the_frame_timeout() -> None:
+    class _Cold:
+        route = IsolationRoute.KRISP_SPLIT_PATH
+        backend = KrispBackend.CLOUD
+
+        def __init__(self) -> None:
+            self.ready = False
+            self.stall = False
+
+        async def connect(self) -> None:
+            import asyncio
+
+            await asyncio.sleep(0.2)
+            self.ready = True
+
+        async def isolate(self, frame: AudioFrame) -> IsolationResult:
+            import asyncio
+
+            assert self.ready
+            if self.stall:
+                await asyncio.sleep(0.2)
+            return IsolationResult(
+                vad_frame=frame,
+                stt_frame=frame,
+                suppressed=False,
+                clipped=False,
+                latency_ms=1.0,
+            )
+
+        def clean_for_vad(self, pcm16: bytes, sample_rate: int) -> bytes:
+            del sample_rate
+            return pcm16
+
+    frame = AudioFrame(pcm16=make_pcm(sample_rate=16000, speech=True), sample_rate=16000)
+    primary = _Cold()
+    isolator = FailoverIsolator(
+        primary,
+        RawPassThroughIsolator(),
+        timeout_s=0.05,
+        connect_timeout_s=1.0,
+    )
+    warmed = await isolator.isolate(frame)
+    assert isolator.used_fallback is False
+    assert warmed.latency_ms == 1.0
+
+    primary.stall = True
+    stalled = await isolator.isolate(frame)
+    assert isolator.used_fallback is True
+    assert isolator.fallback_reason == "timeout"
+    assert stalled.latency_ms == 0.0
+
+    preconnected = _Cold()
+    early = FailoverIsolator(
+        preconnected,
+        RawPassThroughIsolator(),
+        timeout_s=0.05,
+        connect_timeout_s=1.0,
+    )
+    await early.connect()
+    assert early.used_fallback is False
+    assert preconnected.ready is True
+    kept = await early.isolate(frame)
+    assert early.used_fallback is False
+    assert kept.latency_ms == 1.0
+    preconnected.stall = True
+    dropped = await early.isolate(frame)
+    assert early.fallback_reason == "timeout"
+    assert dropped.latency_ms == 0.0
+
+
 async def test_timeout_krisp_falls_back_to_raw() -> None:
     frame = AudioFrame(pcm16=make_pcm(sample_rate=16000, speech=True), sample_rate=16000)
     isolator = FailoverIsolator(_Slow(), RawPassThroughIsolator(), timeout_s=0.05)

@@ -12,6 +12,12 @@ from feedback_agent.ports.audio import VoiceCleaner
 _MODELED_DEMO_LATENCY_MS = 18.0
 
 
+async def _connect_cleaner(cleaner: VoiceCleaner) -> None:
+    connect = getattr(cleaner, "connect", None)
+    if connect is not None:
+        await connect()
+
+
 def _latency_ms(backend: KrispBackend, started: float) -> float:
     """Live cleaners report the measured duration. The demo cleaner stays modeled."""
     if backend is KrispBackend.DETERMINISTIC:
@@ -48,6 +54,9 @@ class MirroredIsolator:
             latency_ms=latency_ms,
         )
 
+    async def connect(self) -> None:
+        await _connect_cleaner(self._cleaner)
+
     def clean_for_vad(self, pcm16: bytes, sample_rate: int) -> bytes:
         # The route processor already replaced the downstream audio.
         del sample_rate
@@ -80,6 +89,9 @@ class SplitPathIsolator:
             clipped=False,
             latency_ms=latency_ms,
         )
+
+    async def connect(self) -> None:
+        await _connect_cleaner(self._cleaner)
 
     def clean_for_vad(self, pcm16: bytes, sample_rate: int) -> bytes:
         cleaned = self._cleaner.clean_pcm(pcm16, sample_rate)

@@ -31,7 +31,8 @@ export function useStudioCall({
   onSaved: (record: FeedbackRecord) => void;
   notify: (message: string) => void;
 }) {
-  const [mode, setMode] = useState<"demo" | "live">("demo");
+  const manualMode = useRef(false);
+  const [mode, setModeState] = useState<"demo" | "live">(() => preferredCallMode(config, route));
   const [state, setState] = useState<CallState>("idle");
   const [turns, setTurns] = useState<TranscriptTurn[]>([]);
   const [receivedAt, setReceivedAt] = useState<Record<number, string>>({});
@@ -51,6 +52,16 @@ export function useStudioCall({
   useEffect(() => {
     return () => abortRef.current?.abort();
   }, []);
+
+  useEffect(() => {
+    if (manualMode.current) return;
+    setModeState(preferredCallMode(config, route));
+  }, [config, route]);
+
+  function setMode(next: "demo" | "live") {
+    manualMode.current = true;
+    setModeState(next);
+  }
 
   useEffect(() => {
     if (!running) return;
@@ -240,6 +251,11 @@ function countersFrom(telemetry: Telemetry) {
     latency: telemetry.isolation_latency_ms,
     latencyBasis: telemetry.isolation_latency_basis ?? "",
   };
+}
+
+export function preferredCallMode(config: StudioConfig, route: RouteId): "demo" | "live" {
+  if (!config.live_ready || liveBlocker(config, route)) return "demo";
+  return "live";
 }
 
 function liveBlocker(config: StudioConfig, route: RouteId): string {

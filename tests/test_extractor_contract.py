@@ -1,7 +1,10 @@
 """Every feedback extractor pulls the same facts from the same transcript."""
 
+import json
 from collections.abc import Sequence
+from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from feedback_agent.adapters.extractors.openai_extractor import (
@@ -9,6 +12,7 @@ from feedback_agent.adapters.extractors.openai_extractor import (
     OpenAIFeedbackExtractor,
 )
 from feedback_agent.adapters.extractors.rule_based import RuleBasedFeedbackExtractor, _csat
+from feedback_agent.adapters.openai.chat import OpenAIChatClient
 from feedback_agent.domain.enums import (
     IsolationRoute,
     KrispBackend,
@@ -86,6 +90,105 @@ def test_csat_ignores_incidental_numbers() -> None:
     assert _csat("five.") == 5
     assert _csat("i rate it a 5.") == 5
     assert _csat("i would give it a 4 out of 5 after three months.") == 4
+
+
+@pytest.mark.parametrize(
+    ("text", "permitted"),
+    [
+        ("Do not email me.", False),
+        ("Email login is broken.", False),
+        ("No follow up, thanks.", False),
+        ("Please follow up. Actually, don't contact me.", False),
+        ("Yes, you can follow up with me by email.", True),
+        ("Please email me.", True),
+    ],
+)
+async def test_rule_extractor_requires_explicit_permission(
+    text: str,
+    permitted: bool,
+    sample_turns: tuple[TranscriptTurn, ...],
+    sample_telemetry: CallTelemetry,
+) -> None:
+    agent, caller = sample_turns
+    record = await RuleBasedFeedbackExtractor().extract(
+        session_id="permission",
+        created_at="now",
+        turns=(agent, caller.model_copy(update={"text": text})),
+        telemetry=sample_telemetry,
+        source=SessionSource.LIVE,
+    )
+    assert record.follow_up_permitted is permitted
+
+
+async def test_string_false_is_never_coerced_to_consent(
+    sample_turns: tuple[TranscriptTurn, ...], sample_telemetry: CallTelemetry
+) -> None:
+    chat = ScriptedChat(_JSON.replace("true", '"false"'))
+    with pytest.raises(ExtractionError, match="boolean"):
+        await OpenAIFeedbackExtractor(chat).extract(
+            session_id="permission",
+            created_at="now",
+            turns=sample_turns,
+            telemetry=sample_telemetry,
+            source=SessionSource.LIVE,
+        )
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid"),
+    [("product_area", None), ("summary", " "), ("highlights", [3]), ("action_items", "call")],
+)
+async def test_invalid_extraction_fields_trigger_local_fallback(
+    field: str,
+    invalid: object,
+    sample_turns: tuple[TranscriptTurn, ...],
+    sample_telemetry: CallTelemetry,
+) -> None:
+    data = json.loads(_JSON)
+    data[field] = invalid
+    model = OpenAIFeedbackExtractor(ScriptedChat(json.dumps(data)))
+    fallback = RuleBasedFeedbackExtractor()
+    extractor = FallbackFeedbackExtractor(model, fallback)
+    record = await extractor.extract(
+        session_id="invalid-field",
+        created_at="now",
+        turns=sample_turns,
+        telemetry=sample_telemetry,
+        source=SessionSource.LIVE,
+    )
+    expected = await fallback.extract(
+        session_id="invalid-field",
+        created_at="now",
+        turns=sample_turns,
+        telemetry=sample_telemetry,
+        source=SessionSource.LIVE,
+    )
+    assert record == expected
+
+
+@pytest.mark.parametrize(("status", "body"), [(429, ""), (200, "<html>"), (200, "{}")])
+async def test_provider_failure_still_produces_a_local_report(
+    status: int,
+    body: str,
+    monkeypatch: pytest.MonkeyPatch,
+    sample_turns: tuple[TranscriptTurn, ...],
+    sample_telemetry: CallTelemetry,
+) -> None:
+    response = httpx.Response(status, text=body, request=httpx.Request("POST", "https://test"))
+    monkeypatch.setattr(httpx.AsyncClient, "post", AsyncMock(return_value=response))
+    chat = OpenAIChatClient(api_key="test", model="test")
+    extractor = FallbackFeedbackExtractor(
+        OpenAIFeedbackExtractor(chat), RuleBasedFeedbackExtractor()
+    )
+    record = await extractor.extract(
+        session_id="fallback",
+        created_at="now",
+        turns=sample_turns,
+        telemetry=sample_telemetry,
+        source=SessionSource.LIVE,
+    )
+    assert record.csat_score == 4
+    assert record.transcript == sample_turns
 
 
 def test_openai_prompt_tells_the_model_to_ignore_leaks() -> None:

@@ -4,7 +4,7 @@ from collections.abc import Sequence
 
 import httpx
 
-from feedback_agent.domain.errors import LiveNotConfigured
+from feedback_agent.domain.errors import ChatUnavailable, LiveNotConfigured
 from feedback_agent.ports.chat import ChatMessage
 
 
@@ -38,15 +38,15 @@ class OpenAIChatClient:
                 )
                 response.raise_for_status()
                 body = response.json()
-        except LiveNotConfigured:
-            raise
         except httpx.HTTPError as exc:
-            raise LiveNotConfigured("OpenAI chat request failed") from exc
+            raise ChatUnavailable("OpenAI chat request failed") from exc
+        except ValueError as exc:
+            raise ChatUnavailable("OpenAI chat response was not valid JSON") from exc
         choices = body.get("choices") if isinstance(body, dict) else None
         if not isinstance(choices, list) or not choices:
-            raise LiveNotConfigured("OpenAI chat response had no choices")
+            raise ChatUnavailable("OpenAI chat response had no choices")
         message = choices[0].get("message") if isinstance(choices[0], dict) else None
         content = message.get("content") if isinstance(message, dict) else None
         if not isinstance(content, str) or not content.strip():
-            raise LiveNotConfigured("OpenAI chat response was empty")
+            raise ChatUnavailable("OpenAI chat response was empty")
         return content

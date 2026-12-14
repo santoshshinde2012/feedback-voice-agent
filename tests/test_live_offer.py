@@ -1,6 +1,7 @@
 """The WebRTC offer keeps the pipeline chosen when the live session was opened."""
 
-from collections.abc import Awaitable, Callable
+import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -8,11 +9,13 @@ from feedback_agent.adapters.isolators.deterministic import DeterministicVoiceCl
 from feedback_agent.adapters.isolators.raw import RawPassThroughIsolator
 from feedback_agent.adapters.isolators.routes import SplitPathIsolator
 from feedback_agent.adapters.pipecat_runtime.assembly import build_feedback_pipeline
+from feedback_agent.application import live_call
 from feedback_agent.application.live_call import LiveFeedbackUseCase
 from feedback_agent.application.offers import LiveOfferService
 from feedback_agent.domain.enums import IsolationRoute, VoicePipelineMode
 from feedback_agent.domain.errors import OfferRejected
 from feedback_agent.domain.models import FeedbackRecord, SessionEvent
+from feedback_agent.ports.signaling import StartCall
 
 
 class _Publisher:
@@ -41,7 +44,7 @@ class _Signaling:
     async def offer(
         self,
         payload: dict[str, object],
-        start: Callable[..., Awaitable[None]],
+        start: StartCall,
     ) -> dict[str, str]:
         del payload
         self.offers += 1
@@ -194,3 +197,90 @@ async def test_malformed_offer_is_rejected_before_any_session_starts(
         await service.offer(dict(payload))
     assert signaling.offers == 0
     assert runner.calls == []
+
+
+async def test_pending_sessions_expire_and_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = 0.0
+    monkeypatch.setattr(live_call, "monotonic", lambda: clock)
+    monkeypatch.setattr(live_call, "_MAX_PENDING", 2)
+    live = _live()
+    first, second, third = [
+        await live.open(IsolationRoute.RAW, VoicePipelineMode.MODULAR) for _ in range(3)
+    ]
+    assert live.peek(first) is None
+    assert live.peek(second) is not None
+    clock += live_call._OFFER_WINDOW_SECONDS
+    assert live.peek(second) is None
+    with pytest.raises(OfferRejected, match="unavailable"):
+        await _service(live, _Runner(), {}).offer(
+            {"type": "offer", "sdp": "v=0", "requestData": {"session_id": third}}
+        )
+
+
+async def test_signaling_failure_only_preserves_an_explicit_reservation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    live = _live()
+    runner = _Runner()
+    reservation = await live.open(IsolationRoute.RAW, VoicePipelineMode.REALTIME)
+    offer = {"type": "offer", "sdp": "v=0", "requestData": {"session_id": reservation}}
+    service = _service(live, runner, {})
+    with monkeypatch.context() as patch:
+        patch.setattr(_Signaling, "offer", AsyncMock(side_effect=ValueError("internal error")))
+        patch.setattr("feedback_agent.application.live_call.uuid.uuid4", lambda: "implicit")
+        with pytest.raises(OfferRejected, match="WebRTC offer was rejected"):
+            await service.offer({"type": "offer", "sdp": "v=0"})
+        assert live.peek("implicit") is None
+        with pytest.raises(OfferRejected):
+            await service.offer(offer)
+    assert live.peek(reservation) == (IsolationRoute.RAW, VoicePipelineMode.REALTIME)
+    assert (await service.offer(offer))["session_id"] == reservation
+    assert live.peek(reservation) is None
+    with pytest.raises(OfferRejected):
+        await service.offer(offer)
+    assert len(runner.calls) == 1
+
+
+async def test_active_peer_can_renegotiate_without_starting_a_second_runner() -> None:
+    live = _live()
+    session_id = await live.open(IsolationRoute.RAW, VoicePipelineMode.MODULAR)
+    runner = _Runner()
+    callbacks: list[StartCall] = []
+
+    class Peer(_Signaling):
+        async def offer(self, payload: dict[str, object], start: StartCall) -> dict[str, str]:
+            if not payload.get("pc_id"):
+                callbacks.append(start)
+            peer = "rotated" if payload.get("restart_pc") else "peer"
+            return {"type": "answer", "pc_id": peer, "sdp": "v=0"}
+
+    service = LiveOfferService(
+        live=live,
+        signaling=Peer({}),
+        runner=runner,
+        default_route=IsolationRoute.RAW,
+        default_pipeline=VoicePipelineMode.MODULAR,
+    )
+    offer = {"type": "offer", "sdp": "v=0", "request_data": {"session_id": session_id}}
+    await service.offer(offer)
+    with pytest.raises(OfferRejected):
+        await service.offer(offer)
+    renewed = await service.offer({**offer, "pc_id": "peer"})
+    assert renewed["session_id"] == session_id
+    with pytest.raises(OfferRejected):
+        await service.offer({**offer, "pc_id": "unknown"})
+    restarted = await service.offer({**offer, "pc_id": "peer", "restart_pc": True})
+    assert restarted["pc_id"] == "rotated"
+    await service.patch({"pc_id": "rotated", "candidates": []})
+    with pytest.raises(OfferRejected):
+        await service.patch({"pc_id": "peer", "candidates": []})
+    with pytest.raises(OfferRejected):
+        await service.offer({**offer, "pc_id": "peer"})
+    # A callback cannot change a validated route, pipeline or session ID.
+    data = {"route": "krisp_isolation", "session_id": "other", "pipeline": "realtime"}
+    await asyncio.gather(callbacks[0](object(), data), callbacks[0](object(), data))
+    assert runner.calls == [(session_id, IsolationRoute.RAW, VoicePipelineMode.MODULAR)]
+    with pytest.raises(OfferRejected):
+        await service.offer({**offer, "pc_id": "rotated"})
+    with pytest.raises(OfferRejected):
+        await service.patch({"pc_id": "rotated", "candidates": []})

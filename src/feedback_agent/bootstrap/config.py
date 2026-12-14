@@ -34,6 +34,7 @@ class AppConfig(BaseModel):
     tts_voice: str = "marin"
     realtime_model: str = "gpt-realtime-2.1"
     require_live: bool = False
+    container_network: bool = False
     cors_origins: tuple[str, ...] = ()
     demo_rate_limit: int = Field(default=30, ge=0, le=10_000)
     offer_rate_limit: int = Field(default=20, ge=0, le=10_000)
@@ -66,8 +67,10 @@ def load_config(path: Path | None = None) -> AppConfig:
     demo = _section(raw, "demo")
     isolation = _section(raw, "isolation")
     pipeline = _section(raw, "pipeline")
+    host = _env("HOST", str(server.get("host", "127.0.0.1")))
     return AppConfig(
-        host=_env("HOST", str(server.get("host", "127.0.0.1"))),
+        host=host,
+        container_network=host == "0.0.0.0" and _env("FEEDBACK_AGENT_CONTAINER", "") == "1",
         port=int(_env("PORT", str(server.get("port", 7865)))),
         sqlite_path=Path(_env("SQLITE_PATH", str(storage.get("sqlite_path", "data/feedback.db")))),
         default_route=IsolationRoute(

@@ -58,7 +58,9 @@ it("starts in live mode when the providers are ready and keeps a manual demo cho
   const view = render(<Studio config={liveConfig} {...props} />);
   expect(screen.getByRole("button", { name: "Live Mic" })).toHaveAttribute("aria-pressed", "true");
   expect(screen.getByRole("button", { name: /start live call/i })).toBeEnabled();
+  expect(screen.queryByRole("group", { name: "Guided demo scenarios" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "$0 Demo" }));
+  expect(screen.getByRole("group", { name: "Guided demo scenarios" })).toBeVisible();
   expect(screen.getByRole("button", { name: "$0 Demo" })).toHaveAttribute("aria-pressed", "true");
   view.rerender(<Studio config={{ ...liveConfig }} {...props} />);
   expect(screen.getByRole("button", { name: "$0 Demo" })).toHaveAttribute("aria-pressed", "true");

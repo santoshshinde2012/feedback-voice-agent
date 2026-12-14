@@ -39,6 +39,9 @@ class HttpPolicy(Protocol):
     """Loopback HTTP controls. They never appear in the public config payload."""
 
     @property
+    def container_network(self) -> bool: ...
+
+    @property
     def cors_origins(self) -> tuple[str, ...]: ...
 
     @property

@@ -1,101 +1,161 @@
 # Architecture
 
-The agent is a small set of layers. Arrows point inward. A use case never constructs a Krisp client, an OpenAI client, or a SQLite connection. The composition root in `bootstrap/container.py` does that once.
+[Documentation](README.md) · [API reference](api.md) · [Testing](testing.md) · [Operations](operations.md)
 
-```
-browser  -->  api/  -->  application/  -->  ports/  <--  adapters/
-                              |                |
-                              v                v
-                           domain/  <-------- domain/
-```
+Feedback Voice Agent runs a React Studio and a FastAPI application on one machine. Scripted demos and live calls produce the same [feedback record](../src/feedback_agent/domain/models.py). They differ in how they collect turns, measure audio and extract feedback.
 
-`domain/` imports nothing else in this package. `ports/` imports `domain/` only. `application/` imports `domain/` and `ports/` only. `api/` imports `application/`, `domain/`, and `ports/` only. `bootstrap/` is the only place that constructs Krisp, OpenAI, SQLite, and Pipecat objects and hands them to use cases. `tests/test_architecture.py` parses every file and fails the build if that direction is broken.
-
-## Single responsibility
-
-| Folder | Owns | Does not own |
+| Concern | Scripted demo | Live microphone |
 | --- | --- | --- |
-| `domain/` | `FeedbackRecord`, `TranscriptTurn`, `CallTelemetry`, `IsolationRoute`, `VoicePipelineMode`, `hear_span` | HTTP, Pipecat, OpenAI, Krisp, SQLite |
-| `ports/` | `AudioIsolator`, `VoiceCleaner`, `VoicePipelineStrategy`, `FeedbackExtractor`, `FeedbackReader`, `FeedbackWriter`, `SessionEventPublisher`, `ChatClient` | How any of those are implemented |
-| `adapters/isolators/` | Raw pass-through, deterministic $0 cleaner, Krisp Cloud, Krisp VIVA, mirrored and split routes, `IsolatorRegistry` | When to save a report |
-| `adapters/pipelines/` | Scripted demo replies and the OpenAI text strategy, `PipelineRegistry` | WebRTC |
-| `adapters/extractors/` | Rule extractor and the OpenAI JSON extractor, plus a fallback that tries one then the other | Storage |
-| `adapters/storage/` | SQLite and an in-memory store with the same methods | Extraction |
-| `adapters/pipecat_runtime/` | Pipeline assembly, the route processor, the transcript observer, the WebRTC runner | Domain rules |
-| `application/` | `DemoFeedbackUseCase`, `LiveFeedbackUseCase`, `LiveOfferService`, `FeedbackQueryUseCase`, `FeedbackExportUseCase` | Vendor SDKs |
-| `api/` | JSON, server-sent events, static `web/dist`, loopback checks, rate limit, security headers | Business rules and vendor SDKs |
-| `bootstrap/` | YAML, environment, and wiring | Request handling |
+| Input | Labeled phrases from a local scenario | Browser microphone over WebRTC |
+| Agent replies | Scripted strategy for the selected mode | Pipecat with OpenAI Modular or Realtime services |
+| Cleaning | Deterministic simulation or raw passthrough | Krisp Cloud, local VIVA or raw passthrough |
+| Studio updates | Server-sent events (SSE) | Pipecat client callbacks over the live connection |
+| Extraction | Local rules | OpenAI with a local fallback for handled extraction failures |
+| Completion | Fetch the record after `done` | Disconnect, then poll for the saved record |
 
-## Open/closed
+## Runtime and dependencies
 
-`IsolatorRegistry.register_cleaner` and `PipelineRegistry.register` are the extension points. `DemoFeedbackUseCase.run` asks the registry for a route and a pipeline mode. Adding a cleaner is a new class plus one `register_cleaner` call in the composition root.
+[The launcher](../src/feedback_agent/__main__.py) configures the process and starts Uvicorn. The [application factory](../src/feedback_agent/bootstrap/server.py) loads settings, builds the [dependency container](../src/feedback_agent/bootstrap/container.py) and supplies it to [FastAPI](../src/feedback_agent/api/app.py) through the [StudioServices protocol](../src/feedback_agent/application/runtime.py).
 
-The three routes are wrappers, not copies of the Krisp client:
+The arrows below show the main Python import directions. Bootstrap chooses implementations. Application services depend on protocols that describe the operations they need.
 
-- `RawPassThroughIsolator` returns the same frame for VAD and STT.
-- `MirroredIsolator` sends the cleaner’s output to both listeners. Short speech that the cleaner silences is marked clipped.
-- `SplitPathIsolator` sends cleaned audio to VAD and the original frame to STT. Clipping is forced off, because STT still has the caller’s samples.
+```mermaid
+flowchart TD
+    B[Bootstrap] --> H[HTTP API]
+    B --> A[Application services]
+    B --> D[Adapters]
+    H --> A
+    H --> O[Observability]
+    D --> A
+    H --> P[Ports]
+    D --> P
+    A --> P
+    P --> M[Domain]
+    A --> M
+    H --> M
+    D --> M
+```
 
-Krisp Cloud and Krisp VIVA both implement `VoiceCleaner`. The wrappers do not mention either one.
+| Package | Responsibility | Start reading |
+| --- | --- | --- |
+| [Domain](../src/feedback_agent/domain) | Record validation, audio shape, speech labels, pipeline plans and search rules | [Models](../src/feedback_agent/domain/models.py) · [Hearing](../src/feedback_agent/domain/hearing.py) |
+| [Ports](../src/feedback_agent/ports) | Protocols for audio, signaling, media, extraction, events and storage | [Audio](../src/feedback_agent/ports/audio.py) · [Storage](../src/feedback_agent/ports/storage.py) |
+| [Application](../src/feedback_agent/application) | Call lifecycles, reporting, queries and exports | [Demo](../src/feedback_agent/application/demo_call.py) · [Live](../src/feedback_agent/application/live_call.py) · [Offers](../src/feedback_agent/application/offers.py) |
+| [Adapters](../src/feedback_agent/adapters) | Provider clients, media processing, SQLite and in-memory implementations | [Pipecat](../src/feedback_agent/adapters/pipecat_runtime) · [Isolators](../src/feedback_agent/adapters/isolators) |
+| [API](../src/feedback_agent/api) | HTTP validation, loopback policy, rate limits, streaming and the built Studio | [Routers](../src/feedback_agent/api/routers) · [Access checks](../src/feedback_agent/api/security.py) |
+| [Bootstrap](../src/feedback_agent/bootstrap) | Settings, implementation selection and resource ownership | [Configuration](../src/feedback_agent/bootstrap/config.py) · [Container](../src/feedback_agent/bootstrap/container.py) |
 
-## Liskov substitution
+The [import tests](../tests/test_architecture.py) inspect direct, aliased and relative imports. The domain has no dependencies on other project layers. The API and adapters can call application services independently. Neither imports the other. Vendor dependencies stay outside the use cases.
 
-A contract test builds every isolator, extractor, pipeline strategy, and repository it can construct without a paid API, then asserts the same behavior:
+On the client, [useStudioCall](../web/src/hooks/useStudioCall.ts) manages call state and cancellation. The [HTTP client](../web/src/api/client.ts) handles streams and report lookup. The [media adapter](../web/src/api/live.ts) owns the Pipecat client and remote playback. Navigation, cancellation or a new session releases the previous call. The Studio displays **Saved** after it retrieves the record.
 
-- Isolators keep the sample rate and the sample count. Raw output matches the input. Isolation gives VAD and STT the same bytes. Split path gives STT the original bytes. Every cleaner and every isolator implements `connect` and `aclose`. When there is nothing to open or close, they return. The live runner closes the isolator after every call, so a Krisp Cloud socket or a VIVA filter never outlives its call. A frame whose shape does not match the input raises `IsolatorUnavailable`.
-- Extractors, given one transcript that contains a score of four, a login freeze, a transfer compliment, a follow-up request, and a leaked “4821”, all return CSAT 4, product area `login`, mixed sentiment, follow-up allowed, and a summary that does not repeat the leaked number.
-- Pipeline strategies return a non-empty reply and a stage list that matches `domain/catalog.py`. Modular plans include `stt`, `llm`, and `tts`. Realtime plans include `realtime` and not those separate stages.
-- Repositories round-trip a record, list newest `created_at` first, and never persist an audio key.
+## Demo lifecycle
 
-The deterministic cleaner is the one that *models* barge-in and clipping. That behavior is an extra test, not a requirement of the Cloud or VIVA doubles, which only have to honor the shape contract.
+1. The [sessions router](../src/feedback_agent/api/routers/sessions.py) validates the route, pipeline, scenario and pacing. It publishes `queued` before launching a background task so an immediate subscriber can find the stream. The HTTP response reports `running`. With `wait=true` the router awaits the use case directly and skips the queue.
+2. [DemoFeedbackUseCase](../src/feedback_agent/application/demo_call.py) publishes `running` and walks the [script](../src/feedback_agent/application/scenario.py). It selects the deterministic backend even when live credentials exist. Raw Mic bypasses cleaning.
+3. The script labels speech, short answers and background voices. The deterministic cleaner suppresses short and background spans. [Hearing rules](../src/feedback_agent/domain/hearing.py) decide what reaches the turn detector and speech model. [Turn assembly](../src/feedback_agent/application/turns.py) records leakage, clipping and interruptions.
+4. Each script step emits a `turn` when there is visible text and a cumulative `telemetry` event. Local rules extract the report. The writer saves it before the use case publishes `done`. A failed background task publishes `error`.
+5. The Studio fetches `GET /api/feedback/{session_id}`. Closing the event stream stops playback in the browser. The server task can still finish and save.
 
-## Interface segregation
+The [event bus](../src/feedback_agent/adapters/events/memory_bus.py) keeps the histories of up to 256 recently updated sessions in memory. A late subscriber receives the backlog and then new events. History can disappear while the saved report remains available. See [SSE replay](api.md#follow-an-event-stream).
 
-Read and write are different protocols. The export use case depends on the query use case, which depends only on `FeedbackReader`. The demo use case depends on `FeedbackWriter` and does not list old sessions. `VoiceCleaner` is smaller than `AudioIsolator`: it cleans one frame. The route decides who hears it. `ChatClient` is text-only, so the extractor and the strategy tests never open a realtime socket. `StudioSnapshot` is the settings the studio may show. `HttpPolicy` is CORS and rate limits. The SQLite path stays on the composition root and is not part of either protocol.
+## Live call lifecycle
 
-## Dependency inversion
+```mermaid
+sequenceDiagram
+    participant UI as Voice Studio
+    participant API as Local API
+    participant Media as Pipecat runner
+    participant App as Live use case
+    participant DB as SQLite
+    UI->>API: Reserve route and pipeline
+    API->>App: Check configuration and reserve
+    App-->>API: Session ID
+    API-->>UI: Session ID and offer path
+    UI->>UI: Request microphone permission
+    UI->>API: Send SDP offer with session ID
+    API-->>UI: SDP answer and peer ID
+    UI->>Media: Connect WebRTC media
+    Media-->>UI: Agent audio and transcript updates
+    UI->>Media: Disconnect
+    Media->>App: Finalized turns and telemetry
+    alt Caller speech and successful extraction
+        App->>DB: Save feedback
+        DB-->>App: Write complete
+        App->>App: Publish done
+        UI->>API: Fetch saved session
+        API->>DB: Read report
+        DB-->>API: Saved record
+        API-->>UI: Report
+    else Missing caller text or failed call
+        Media->>Media: Publish error
+    end
+```
 
-Use-case constructors take the protocols (and the small factory protocols). Tests pass an in-memory repository and the deterministic cleaner. The live runner is an adapter that calls `LiveFeedbackUseCase.finalize` with text turns after the Pipecat worker stops. The use case does not know that Pipecat existed.
+- **Reservation.** The [live use case](../src/feedback_agent/application/live_call.py) checks OpenAI configuration and the chosen cleaner. Up to 256 unclaimed reservations are held for five minutes each. At capacity, the oldest one is evicted. An active call can outlive this window.
+- **Negotiation.** [LiveOfferService](../src/feedback_agent/application/offers.py) checks ownership before delegating to [WebRTC signaling](../src/feedback_agent/adapters/pipecat_runtime/signaling.py). A failed negotiation before media startup can leave an explicit reservation available for retry. A failed implicit reservation is discarded. An expired or already active session cannot start another runner.
+- **Peer lifetime.** The first accepted offer starts one media runner. Renegotiation can rotate the peer ID while retaining the session ID. A stale peer ID cannot start a replacement call or accept more ICE candidates.
+- **Finalization.** The [runner](../src/feedback_agent/adapters/pipecat_runtime/runner.py) stops the audio worker and hands finalized text and telemetry to the live use case. It requires a nonempty caller turn. The [extractor](../src/feedback_agent/adapters/extractors/openai_extractor.py) can fall back to [local rules](../src/feedback_agent/adapters/extractors/rule_based.py) on extraction, timeout or I/O errors. Review generated scores and follow-up permission against the transcript.
+- **Completion.** The use case publishes `done` after the write succeeds. The browser retries `GET /api/sessions/{session_id}` on 404 for about 20 seconds after hang-up. A slow report may appear later in Feedback Reports. The [media adapter](../src/feedback_agent/adapters/pipecat_runtime/media_runner.py) publishes an error on failure and closes the call’s isolator during cleanup.
 
-## Audio paths inside Pipecat
+On shutdown the server cancels background demos, disconnects peers and lets active media tasks finish for up to five seconds. It cancels remaining work, waits for cleanup, drops reservations and closes storage. See [upgrade and rollback](operations.md#upgrade-and-rollback) before restarting an active server.
 
-`build_feedback_pipeline` is the live assembly. Offline tests construct it with a dummy API key and no WebRTC connection, so nothing dials OpenAI.
+## Audio routing
 
-Order for the modular pipeline:
+A route chooses the audio heard by voice activity detection (VAD) and by the speech model. A pipeline chooses the services that process that audio. The two selections are independent.
 
-`transport.input` → `RouteAudioProcessor` → `OpenAISTTService` → user aggregator (VAD) → `OpenAILLMService` → `OpenAIRealtimeTTSService` → `transport.output` → assistant aggregator
+| Route | Local VAD | Speech model | Consequence |
+| --- | --- | --- | --- |
+| Raw Mic | Original | Original | No cleaner delay. Background speech may interrupt the agent. |
+| Krisp Isolation | Cleaned | Cleaned | Both listeners lose any short words suppressed by the cleaner. |
+| Krisp Split Path | Cleaned copy | Original | The model retains short answers and can also receive bystander speech. |
 
-Order for the realtime pipeline:
+[Pipeline assembly](../src/feedback_agent/adapters/pipecat_runtime/assembly.py) starts with transport input, an optional RTVI processor for client updates and `RouteAudioProcessor`. It ends with transport output and the assistant context aggregator.
 
-`transport.input` → `RouteAudioProcessor` → user aggregator (VAD) → `OpenAIRealtimeLLMService` → `transport.output` → assistant aggregator
+| Mode | Stages between routing and output |
+| --- | --- |
+| Modular | `OpenAISTTService` → user aggregator → `OpenAILLMService` → `OpenAIRealtimeTTSService` |
+| Realtime | User aggregator → `OpenAIRealtimeLLMService` with input transcription |
 
-`RouteAudioProcessor` calls `AudioIsolator.isolate`:
+Both pipelines configure a local Silero analyzer on the user aggregator. On Realtime Split Path, the adapter explicitly disables provider turn detection by sending `null` so that the local analyzer controls interruptions. Other Realtime routes retain the provider default.
 
-- **Raw** forwards each microphone frame at once.
-- On the Krisp routes a background worker cleans everything that arrived since its last request in one batch of whole 30 ms chunks. A cloud cleaner that answers in about a quarter of a second then adds a fixed delay instead of falling further behind with every 20 ms frame. Frames are released in order once their cleaned samples are back.
-- **Split** releases the original frame, so STT (or the realtime model) hears the caller plus the room, and publishes the cleaned copy for `SplitPathVADAnalyzer`. VAD and STT stay aligned on the same delay, and Krisp is not called a second time for the same samples.
-- **Isolation** releases the frame with the cleaned bytes in place of the original, so every later stage hears the cleaned stream.
-- A network spike that leaves the cleaner a few seconds behind releases the held frames unchanged, and cleaning resumes on the next audio. One slow reply costs a moment of raw audio, not the rest of the call.
-- If the cleaner raises, or stays stuck far behind, held frames are released unchanged and the rest of the call is raw. The report records it as a failover.
+The [route processor](../src/feedback_agent/adapters/pipecat_runtime/processors.py) forwards raw frames immediately. For cleaned routes a worker batches whole 30 ms chunks, up to about three seconds per batch, and releases frames in order. Isolation replaces downstream audio with cleaned samples. Split Path forwards original samples and publishes the aligned cleaned copy through [CleanedFrameShare](../src/feedback_agent/adapters/pipecat_runtime/cleaned_audio.py). The [split analyzer](../src/feedback_agent/adapters/pipecat_runtime/vad.py) can reuse that copy without a second cleaner request.
 
-Turn detection uses Pipecat's bundled Silero model, so nothing is downloaded. On the split path it scores the Krisp-cleaned copy, so background noise that Krisp removes does not open a turn.
+### When cleaning falls behind
 
-A `TranscriptObserver` keeps finalized text only. Input audio frames are not copied into the feedback record.
+| Condition | Behavior |
+| --- | --- |
+| A cleaned VAD window is missing | Wait up to 0.5 seconds, then score the original window. Subsequent misses skip the wait until a cleaned window arrives. |
+| Worker backlog exceeds four seconds | Release held frames unchanged and resume cleaning on new audio. |
+| Backlog exceeds twelve seconds or the worker fails | Switch to raw audio for the rest of the call. Record `behind` or `error`. |
+| Cleaner connection or processing fails | [FailoverIsolator](../src/feedback_agent/adapters/isolators/failover.py) uses raw audio for the rest of the call. Record `timeout` or `unavailable`. Connection gets ten seconds. Processing gets 2.5 seconds plus the batch’s audio duration. |
 
-## Privacy
+A persistent switch sets `telemetry.failover_to_raw` and `telemetry.failover_reason`. The record keeps the requested route. Brief passthrough or a missed VAD window can occur without that flag. Cleaning cannot guarantee that background audio stays private.
 
-- The SQLite table stores a JSON document of the feedback record plus a few indexed columns. The save path rejects a payload that contains `pcm16`.
-- `data/feedback.db` is git-ignored.
-- Demo events carry turns and counters, not samples.
-- Config logging prints whether a key is present, never the key. A logging filter redacts `sk-...`, `Bearer`, and `api-key` values if one is interpolated anyway.
-- The studio and the control API bind to loopback by default. Cross-site browser requests are rejected.
+### Reading telemetry
 
-## $0 demo versus live
+- A demo uses known labels. Cleaned demos model 18 ms of isolation latency. Raw demos report zero. These values describe the simulation.
+- The live runner averages batch cleaning latency over input frames. `isolation_latency_ms` excludes other stages such as speech generation and playback. Check `isolation_latency_basis` before comparing records.
+- Live transcripts lack the demo’s labels for bystanders and short words. Zero leakage, clipping or false interruptions cannot prove the absence of those events. Live `frames_suppressed` counts frames in suppressed batches. Only labeled demo events contribute to the dashboard’s **Noise Blocked** total.
 
-`DemoFeedbackUseCase` always asks the registry for `KrispBackend.DETERMINISTIC`, then walks one of three scripts (`noisy_cafe`, `open_office`, `quiet_checkout`). The audio route stays a separate argument. Deterministic isolation latency in those reports is a labeled modeled constant. A live Krisp cleaner records the measured `time.perf_counter()` duration instead. Each span becomes a PCM frame with labels (`background`, `short`, `speech`). The deterministic cleaner silences background and short frames. `hear_span` turns that into leaked words, clipped words, or a false barge-in. The scripted pipeline supplies the agent lines, including an apology after a false barge-in, so the raw route sounds different from the other two. The rule extractor writes the report. No socket is opened.
+## Report storage and privacy
 
-`LiveFeedbackUseCase` refuses to open a session until `OPENAI_API_KEY` is set, and refuses a Krisp route until `KRISP_BACKEND` is `cloud` or `viva` with the matching credential. The Pipecat runner finalizes the same record shape.
+The [SQLite repository](../src/feedback_agent/adapters/storage/sqlite.py) uses WAL, serializes initial setup and opens a connection for each operation. It stores the validated record as JSON with structured columns and indexes for creation time, route and sentiment. It rejects nested keys named `pcm16`, `audio`, `audio_bytes`, `wav` or `samples` regardless of case.
 
-If Krisp times out, cannot be reached, or returns a frame whose shape does not match the input, `FailoverIsolator` keeps the session on raw audio. Each request gets a steady-state budget plus the length of the audio it carries. The report stays on the route the caller picked and sets `failover_to_raw` in telemetry.
+Structured filters run in SQL. Keyword searches scan candidates using the same [matching rules](../src/feedback_agent/domain/search.py) as the in-memory store until the result limit is reached. Rare terms can require a full scan. The dashboard aggregates across all stored reports. [Exports](../src/feedback_agent/application/export.py) read from the query service.
 
-HTTP errors use one envelope: `error`, `code`, `detail`, and `request_id`. Logs include the request id and never the API key or the audio bytes. SQLite runs in WAL mode with indexes on `created_at`, `route_mode`, and `sentiment`. `GET /api/feedback` filters with bound parameters.
+The application handles call audio in memory. Transcripts and extracted reports persist, and live providers receive audio or text according to the route. Treat the database, exports and backups as private. See [data lifecycle](operations.md#data-lifecycle).
+
+## Applying SOLID when making changes
+
+| Principle | Design decision | How to verify a change |
+| --- | --- | --- |
+| Single responsibility | Routing chooses which audio each listener receives. Extraction creates a record. Storage persists it. | Exercise each responsibility independently before testing the complete call. |
+| Open/closed | [IsolatorRegistry](../src/feedback_agent/adapters/isolators/registry.py) and [PipelineRegistry](../src/feedback_agent/adapters/pipelines/registry.py) select factories for existing modes. | Replace a registered implementation in the container and rerun its contract tests. |
+| Liskov substitution | Implementations of each port must preserve its behavior, including frame shape, cleanup and result ordering. | Run the [isolator](../tests/test_isolator_contract.py), [extractor](../tests/test_extractor_contract.py), [pipeline](../tests/test_pipeline_contract.py) and [repository](../tests/test_repository_contract.py) contracts. |
+| Interface segregation | Queries use `FeedbackReader`, saves use `FeedbackWriter` and each router receives its own services. | Pass the smallest protocol needed by the consumer. Keep provider keys and database paths out of the public settings snapshot. |
+| Dependency inversion | Bootstrap injects adapters through ports. Use cases can run with local implementations. | Run [import checks](../tests/test_architecture.py) and exercise the use case without a network connection. |
+
+**Adding a cleaner** requires a `VoiceCleaner` implementation with the same sample rate, channel count and sample count as the input. Register a per-call factory in the container and cover cleanup and failure behavior. A new backend identifier also requires configuration, readiness and Studio changes.
+
+**Adding a live pipeline** requires a [stage plan](../src/feedback_agent/domain/catalog.py), Pipecat assembly, controls and [assembly tests](../tests/test_pipecat_assembly.py). The scripted registry supplies demo replies only. Exercise both the [offline suite and live checks](testing.md) for a change that affects both paths.

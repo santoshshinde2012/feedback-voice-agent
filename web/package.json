@@ -10,9 +10,9 @@
   "dependencies": {
     "@fontsource/ibm-plex-mono": "^5.2.5",
     "@fontsource/plus-jakarta-sans": "^5.2.5",
-    "lucide-react": "^0.468.0",
     "@pipecat-ai/client-js": "~1.19.0",
     "@pipecat-ai/small-webrtc-transport": "^1.12.0",
+    "lucide-react": "^0.468.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
@@ -25,6 +25,9 @@
     "jsdom": "^25.0.1",
     "typescript": "^5.7.2",
     "vite": "^6.0.6",
-    "vitest": "^3.0.0"
+    "vitest": "^4.1.12"
+  },
+  "engines": {
+    "node": ">=22.14.0"
   }
 }

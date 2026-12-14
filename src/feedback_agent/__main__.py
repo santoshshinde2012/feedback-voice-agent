@@ -1,6 +1,7 @@
 """Start the studio on loopback."""
 
 import logging
+import os
 import sys
 
 import uvicorn
@@ -11,9 +12,14 @@ from feedback_agent.observability import configure_logging
 
 
 def main() -> None:
+    # New SQLite files, WAL sidecars and directories contain private feedback.
+    os.umask(0o077)
     ensure_ssl_cert_file()
-    configure_logging()
     config = load_config()
+    configure_logging()
+    # Pipecat's default Loguru sink can include transcripts and provider payloads.
+    # Disable it before importing any runtime adapters. The application logs status.
+    os.environ["LOGURU_AUTOINIT"] = "false"
     if config.require_live and not config.openai_configured:
         logging.getLogger(__name__).error("live agent requires OPENAI_API_KEY")
         sys.exit(2)
@@ -31,6 +37,10 @@ def main() -> None:
         host=config.host,
         port=config.port,
         log_level="info",
+        log_config=None,
+        access_log=False,
+        proxy_headers=False,
+        timeout_graceful_shutdown=20,
     )
 
 

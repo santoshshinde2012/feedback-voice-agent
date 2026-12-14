@@ -1,8 +1,17 @@
 services:
   feedback-studio:
     build: .
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=128m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
     ports:
-      - "127.0.0.1:7865:7865"
+      - "127.0.0.1:${PORT:-7865}:7865"
     environment:
       HOST: 0.0.0.0
       PORT: "7865"

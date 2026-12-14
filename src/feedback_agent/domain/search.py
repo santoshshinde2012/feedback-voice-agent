@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 
-from feedback_agent.domain.enums import Sentiment
+from feedback_agent.domain.enums import Sentiment, SessionSource
 from feedback_agent.domain.models import FeedbackFilter, FeedbackRecord, FeedbackStats
 
 
@@ -27,20 +27,26 @@ def record_matches(record: FeedbackRecord, query: FeedbackFilter) -> bool:
 
 
 def summarize(records: Sequence[FeedbackRecord]) -> FeedbackStats:
-    total = len(records)
-    if total == 0:
-        return FeedbackStats(
-            total_calls=0,
-            average_csat=0.0,
-            positive_sentiment_pct=0.0,
-            barge_ins_prevented=0,
-        )
-    average = sum(record.csat_score for record in records) / total
-    positive = sum(1 for record in records if record.sentiment is Sentiment.POSITIVE)
-    prevented = sum(record.telemetry.frames_suppressed for record in records)
+    return summarize_totals(
+        total=len(records),
+        score_total=sum(record.csat_score for record in records),
+        positive=sum(record.sentiment is Sentiment.POSITIVE for record in records),
+        # Only the demo identifies a bystander speaking while the agent holds the floor.
+        prevented=sum(
+            record.telemetry.frames_suppressed
+            for record in records
+            if record.source is SessionSource.DEMO
+        ),
+    )
+
+
+def summarize_totals(
+    *, total: int, score_total: int, positive: int, prevented: int
+) -> FeedbackStats:
+    """Apply the same rounding to in-memory counts and database aggregates."""
     return FeedbackStats(
         total_calls=total,
-        average_csat=round(average, 2),
-        positive_sentiment_pct=round(100.0 * positive / total, 1),
+        average_csat=round(score_total / total, 2) if total else 0.0,
+        positive_sentiment_pct=round(100.0 * positive / total, 1) if total else 0.0,
         barge_ins_prevented=prevented,
     )

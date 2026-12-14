@@ -8,12 +8,15 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, cast
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
+from starlette.exceptions import HTTPException
 
+from feedback_agent.api.body_limit import RequestBodyLimit
 from feedback_agent.api.errors import (
+    feedback_exception_handler,
     http_exception_handler,
     unhandled_exception_handler,
     validation_exception_handler,
@@ -23,8 +26,10 @@ from feedback_agent.api.routers.live import live_router
 from feedback_agent.api.routers.reports import reports_router
 from feedback_agent.api.routers.sessions import sessions_router
 from feedback_agent.api.routers.system import mount_studio, system_router
+from feedback_agent.api.security import LocalControl
 from feedback_agent.api.throttle import SlidingWindowLimiter
 from feedback_agent.application.runtime import StudioServices
+from feedback_agent.domain.errors import FeedbackError
 from feedback_agent.observability import configure_logging, request_id_var
 from feedback_agent.ports.settings import HttpPolicy
 
@@ -35,22 +40,24 @@ def create_app(services: StudioServices) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         configure_logging()
-        app.state.tasks = set()
-        yield
-        pending = list(app.state.tasks)
-        for task in pending:
-            task.cancel()
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
-        await services.shutdown()
+        try:
+            yield
+        finally:
+            pending = list(app.state.tasks)
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            await services.shutdown()
 
     app = FastAPI(title="Feedback voice agent", docs_url=None, redoc_url=None, lifespan=lifespan)
-    app.state.services = services
     app.state.tasks = set()
+    app.add_exception_handler(FeedbackError, feedback_exception_handler)
     app.add_exception_handler(HTTPException, http_exception_handler)
     app.add_exception_handler(RequestValidationError, validation_exception_handler)
     app.add_exception_handler(Exception, unhandled_exception_handler)
-    demo_limit, offer_limit = _install_http_policy(app, services.config)
+    access = LocalControl(services.config)
+    demo_limit, offer_limit = _install_http_policy(app, services.config, access)
 
     @app.middleware("http")
     async def request_context(request: Request, call_next: Any) -> Response:
@@ -60,20 +67,26 @@ def create_app(services: StudioServices) -> FastAPI:
         token = request_id_var.set(request_id)
         started = time.perf_counter()
         try:
-            raw = await call_next(request)
+            response = cast(Response, await call_next(request))
+            response.headers["x-request-id"] = request_id
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
+            response.headers["x-response-time-ms"] = str(elapsed_ms)
+            route = getattr(request.scope.get("route"), "path", "unmatched")
+            logger.info(
+                "%s %s status=%s %sms", request.method, route, response.status_code, elapsed_ms
+            )
+            return response
         finally:
             request_id_var.reset(token)
-        response = cast(Response, raw)
-        response.headers["x-request-id"] = request_id
-        elapsed_ms = int((time.perf_counter() - started) * 1000)
-        response.headers["x-response-time-ms"] = str(elapsed_ms)
-        logger.info("%s %s %sms", request.method, request.url.path, elapsed_ms)
-        return response
 
-    app.include_router(system_router(services))
-    app.include_router(sessions_router(services, demo_limit))
-    app.include_router(reports_router(services))
-    app.include_router(live_router(services, offer_limit))
+    app.include_router(system_router(services.config, services.ready))
+    controls = APIRouter(dependencies=[Depends(access)])
+    controls.include_router(
+        sessions_router(services.demo, services.events, services.config.demo_pace_ms, demo_limit)
+    )
+    controls.include_router(reports_router(services.query, services.export))
+    controls.include_router(live_router(services.live, services.offers, offer_limit))
+    app.include_router(controls)
     mount_studio(app)
     return app
 
@@ -81,11 +94,13 @@ def create_app(services: StudioServices) -> FastAPI:
 def _install_http_policy(
     app: FastAPI,
     policy: HttpPolicy,
+    access: LocalControl,
 ) -> tuple[SlidingWindowLimiter, SlidingWindowLimiter]:
-    if policy.cors_origins:
+    app.add_middleware(RequestBodyLimit)
+    if access.origins:
         app.add_middleware(
             CORSMiddleware,
-            allow_origins=list(policy.cors_origins),
+            allow_origins=access.origins,
             allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
             allow_headers=["*"],
         )

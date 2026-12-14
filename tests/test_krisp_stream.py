@@ -1,6 +1,9 @@
 """Krisp Cloud keeps one socket open and overlaps send with receive."""
 
 import asyncio
+from unittest.mock import AsyncMock
+
+import pytest
 
 from feedback_agent.adapters.isolators.krisp_cloud import (
     HttpxKrispCloudTransport,
@@ -9,6 +12,7 @@ from feedback_agent.adapters.isolators.krisp_cloud import (
     hello_message,
 )
 from feedback_agent.domain.audio import AudioFrame, make_pcm
+from feedback_agent.domain.errors import IsolatorUnavailable
 
 
 class _Clock:
@@ -134,3 +138,56 @@ async def test_cleaner_streams_a_clip_through_one_session() -> None:
     assert len(sockets) == 1
     assert sockets[0].max_inflight > 1
     await transport.aclose()
+
+
+async def test_cancelled_handshake_closes_the_unconfirmed_socket() -> None:
+    socket = AsyncMock()
+    waiting = asyncio.Event()
+
+    async def wait_for_ready() -> str:
+        waiting.set()
+        return await asyncio.Future[str]()
+
+    socket.recv.side_effect = wait_for_ready
+    transport = HttpxKrispCloudTransport(
+        model="VIVA-tel", suppression_level=100, connect=AsyncMock(return_value=socket)
+    )
+    opening = asyncio.create_task(
+        transport.isolate_frame(session_token="test", hello={}, pcm16=b"pcm")
+    )
+    await asyncio.wait_for(waiting.wait(), timeout=1)
+    opening.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await opening
+    await transport.aclose()
+    socket.close.assert_awaited_once()
+
+
+async def test_send_failure_stops_pending_receive_before_returning() -> None:
+    socket = AsyncMock()
+    receiving = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def send(data: str | bytes) -> None:
+        if isinstance(data, bytes):
+            await asyncio.wait_for(receiving.wait(), timeout=1)
+            raise OSError("connection lost")
+
+    async def receive() -> str:
+        if socket.recv.await_count == 1:
+            return '{"status":"ready"}'
+        receiving.set()
+        try:
+            return await asyncio.Future[str]()
+        finally:
+            stopped.set()
+
+    socket.send.side_effect = send
+    socket.recv.side_effect = receive
+    transport = HttpxKrispCloudTransport(
+        model="VIVA-tel", suppression_level=100, connect=AsyncMock(return_value=socket)
+    )
+    with pytest.raises(IsolatorUnavailable):
+        await transport.isolate_frame(session_token="test", hello={}, pcm16=b"pcm")
+    assert stopped.is_set()
+    socket.close.assert_awaited_once()

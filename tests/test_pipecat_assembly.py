@@ -191,6 +191,28 @@ async def test_split_path_reuses_the_cleaned_frame() -> None:
     await processor.stop_worker()
 
 
+async def test_stop_releases_held_audio_and_rejects_late_frames() -> None:
+    share = CleanedFrameShare()
+    processor = RouteAudioProcessor(SplitPathIsolator(_Counting()), share=share)
+    pushed = _capture(processor)
+    frames = _mic_frames(3)
+    share.publish(frames[0], frames[0])
+    await _feed(processor, frames[:1])
+    # The first 20 ms must wait for a complete 30 ms cleaner chunk.
+    await asyncio.sleep(0)
+    await _feed(processor, frames[1:2])
+    await processor.stop_worker()
+    await _feed(processor, frames[2:])
+    share.publish(frames[2], frames[2])
+    assert not processor._pending and not processor._queue
+    assert not processor._carry and not processor._cleaned
+    assert not share._original and not share._cleaned
+    assert processor._worker is None
+    assert not pushed
+    assert share.cleaned_for(frames[0]) is None
+    assert share.cleaned_for(frames[2]) is None
+
+
 async def test_split_path_keeps_real_time_on_a_slow_cleaner() -> None:
     """Live Krisp Cloud answered in about 260 ms. One request per 20 ms frame fell behind."""
     cleaner = _Counting(delay_s=0.05)

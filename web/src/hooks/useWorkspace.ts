@@ -6,50 +6,69 @@ export type ReportQuery = { route: string; pipeline: string; sentiment: string; 
 
 const emptyQuery: ReportQuery = { route: "", pipeline: "", sentiment: "", q: "" };
 
+interface WorkspaceSnapshot {
+  tick: number;
+  config: StudioConfig;
+  records: FeedbackRecord[];
+  recent: FeedbackRecord[];
+  stats: FeedbackStats;
+  query: ReportQuery;
+}
+
 export function useWorkspace() {
-  const [config, setConfig] = useState<StudioConfig | null>(null);
-  const [records, setRecords] = useState<FeedbackRecord[]>([]);
-  const [stats, setStats] = useState<FeedbackStats | null>(null);
+  const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
   const [error, setError] = useState("");
   const [query, setQuery] = useState<ReportQuery>(emptyQuery);
-  const [route, setRoute] = useState<RouteId>("krisp_split_path");
-  const [pipeline, setPipeline] = useState<PipelineId>("modular");
+  const [route, setRoute] = useState<RouteId>();
+  const [pipeline, setPipeline] = useState<PipelineId>();
   const [tick, setTick] = useState(0);
 
   const reload = useCallback(() => setTick((value) => value + 1), []);
+  const resetQuery = useCallback(() => setQuery(emptyQuery), []);
 
   useEffect(() => {
     const controller = new AbortController();
+    setError("");
     void Promise.all([
       fetchConfig(controller.signal),
       fetchFeedback(query, controller.signal),
       fetchStats(controller.signal),
     ])
-      .then(([nextConfig, nextRecords, nextStats]) => {
+      .then(([config, records, stats]) => {
         if (controller.signal.aborted) return;
-        setConfig(nextConfig);
-        setRecords(nextRecords);
-        setStats(nextStats);
-        setRoute((current) => current || nextConfig.default_route);
-        setPipeline((current) => current || nextConfig.default_pipeline);
+        // Navigation always shows the latest calls, independent of the report filters.
+        const filtered = Boolean(query.route || query.pipeline || query.sentiment || query.q);
+        setSnapshot((previous) => ({
+          config, records, stats, query, tick,
+          recent: filtered ? previous?.recent ?? [] : records.slice(0, 6),
+        }));
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
-        setError(err instanceof Error ? err.message : "The studio could not load.");
+        setError(err instanceof Error && err.message ? err.message : "The studio could not load.");
+        controller.abort();
       });
     return () => controller.abort();
   }, [query, tick]);
 
+  const config = snapshot?.config ?? null;
+  // The global totals and configuration remain useful while a new filter is loading.
+  // Never pair a previous search's detail panel or download links with the new filter.
+  const matchesQuery = snapshot?.query === query;
   return {
     config,
-    records,
-    stats,
+    records: matchesQuery ? snapshot.records : [],
+    recent: snapshot?.recent ?? [],
+    stats: snapshot?.stats ?? null,
+    loadingReports: !matchesQuery && !error,
+    refreshing: snapshot?.tick !== tick && !error,
     error,
     query,
     setQuery,
-    route,
+    resetQuery,
+    route: route ?? config?.default_route ?? "krisp_split_path",
     setRoute,
-    pipeline,
+    pipeline: pipeline ?? config?.default_pipeline ?? "modular",
     setPipeline,
     reload,
   };

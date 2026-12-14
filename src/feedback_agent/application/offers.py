@@ -6,7 +6,7 @@ from feedback_agent.application.live_call import LiveFeedbackUseCase
 from feedback_agent.domain.enums import IsolationRoute, VoicePipelineMode
 from feedback_agent.domain.errors import OfferRejected
 from feedback_agent.ports.media import LiveMediaRunner
-from feedback_agent.ports.signaling import SignalingPort
+from feedback_agent.ports.signaling import SignalingPort, StartCall
 
 
 class LiveOfferService:
@@ -24,49 +24,85 @@ class LiveOfferService:
         self._runner = runner
         self._default_route = default_route
         self._default_pipeline = default_pipeline
+        # A session has exactly one media runner. Its peer ID arrives with the answer.
+        self._active: dict[str, str | None] = {}
 
     async def offer(self, payload: dict[str, Any]) -> dict[str, Any]:
         _validate_offer(payload)
         request_data = _request_data(payload)
         session_id = str(request_data.get("session_id") or "")
+        if payload.get("pc_id"):
+            return await self._renegotiate(payload, session_id)
         opened = self._live.peek(session_id) if session_id else None
+        if session_id and (opened is None or session_id in self._active):
+            raise OfferRejected("Live session is unavailable. Start a new call.")
         route, pipeline = _resolve(
-            request_data,
-            opened,
-            self._default_route,
-            self._default_pipeline,
+            request_data, opened, self._default_route, self._default_pipeline
         )
-        self._live.assert_ready(route)
         if opened is None:
             session_id = await self._live.open(route, pipeline)
-        request_data["session_id"] = session_id
-        request_data["route"] = route.value
-        request_data["pipeline"] = pipeline.value
-        _write_request_data(payload, request_data)
-        chosen_id = session_id
+        else:
+            self._live.assert_ready(route)
+
+        self._active[session_id] = None
+        started = False
 
         async def start(connection: object, data: object) -> None:
-            info = data if isinstance(data, dict) else {}
-            chosen_route, chosen_pipeline = _chosen(info, route, pipeline)
-            await self._runner.run(
-                connection,
-                str(info.get("session_id") or chosen_id),
-                chosen_route,
-                chosen_pipeline,
-            )
+            # Only the validated offer determines what the media runner starts.
+            nonlocal started
+            if started or session_id not in self._active:
+                return
+            started = True
+            try:
+                await self._runner.run(connection, session_id, route, pipeline)
+            finally:
+                self._active.pop(session_id, None)
 
         try:
-            answer = await self._signaling.offer(payload, start)
+            answer = await self._answer(payload, start)
+        except BaseException:
+            self._active.pop(session_id, None)
+            # The client can retry its reservation if negotiation failed before media.
+            if opened is None or started:
+                self._live.discard(session_id)
+            raise
+        self._live.discard(session_id)
+        if session_id in self._active:
+            self._active[session_id] = answer.get("pc_id")
+        return {**answer, "session_id": session_id}
+
+    async def _renegotiate(self, payload: dict[str, Any], session_id: str) -> dict[str, Any]:
+        peer = payload["pc_id"]
+        owner = next((sid for sid, pc in self._active.items() if pc == peer), None)
+        if owner is None or (session_id and session_id != owner):
+            raise OfferRejected("Unknown peer connection for this session.")
+
+        async def no_new_call(connection: object, data: object) -> None:
+            return
+
+        answer = await self._answer(payload, no_new_call)
+        # A transport restart can rotate the peer ID on the same running call.
+        next_peer = answer.get("pc_id")
+        if not next_peer or self._active.get(owner) != peer:
+            raise OfferRejected("The peer connection has ended.")
+        self._active[owner] = next_peer
+        return {**answer, "session_id": owner}
+
+    async def _answer(self, payload: dict[str, Any], start: StartCall) -> dict[str, Any]:
+        try:
+            return await self._signaling.offer(payload, start)
         except OfferRejected:
             raise
         except Exception as exc:
             raise OfferRejected("WebRTC offer was rejected.") from exc
-        answer["session_id"] = chosen_id
-        return answer
 
     async def patch(self, payload: dict[str, Any]) -> None:
-        if "pc_id" not in payload:
+        peer = payload.get("pc_id")
+        if not isinstance(peer, str) or not peer.strip():
             raise OfferRejected("pc_id is required.")
+        # Restarting a transport can leave an old peer ID in the signaling adapter.
+        if peer not in self._active.values():
+            raise OfferRejected("Unknown peer connection for this session.")
         try:
             await self._signaling.patch(payload)
         except OfferRejected:
@@ -100,29 +136,8 @@ def _resolve(
     return route, pipeline
 
 
-def _chosen(
-    info: dict[str, Any],
-    route: IsolationRoute,
-    pipeline: VoicePipelineMode,
-) -> tuple[IsolationRoute, VoicePipelineMode]:
-    try:
-        return (
-            IsolationRoute(str(info.get("route", route.value))),
-            VoicePipelineMode(str(info.get("pipeline", pipeline.value))),
-        )
-    except ValueError:
-        return route, pipeline
-
-
 def _request_data(payload: dict[str, Any]) -> dict[str, Any]:
     data = payload.get("request_data", payload.get("requestData", {}))
     if not isinstance(data, dict):
         return {}
     return dict(data)
-
-
-def _write_request_data(payload: dict[str, Any], data: dict[str, Any]) -> None:
-    if "requestData" in payload and "request_data" not in payload:
-        payload["requestData"] = data
-    else:
-        payload["request_data"] = data

@@ -1,7 +1,12 @@
-import { fetchConfig, fetchSessionWhenSaved, savedPauses, startDemo } from "./client";
+import { copyText, fetchConfig, fetchSessionWhenSaved, savedPauses, startDemo, streamSession } from "./client";
 import { ApiError } from "./http";
 
-it("turns an error envelope into ApiError and forwards the abort signal", async () => {
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+it("turns an error envelope into ApiError", async () => {
   const signal = new AbortController().signal;
   const fetchMock = vi.fn(
     async () => new Response(JSON.stringify({ detail: "Too many requests." }), { status: 429 }),
@@ -9,8 +14,24 @@ it("turns an error envelope into ApiError and forwards the abort signal", async 
   vi.stubGlobal("fetch", fetchMock);
   await expect(fetchConfig(signal)).rejects.toBeInstanceOf(ApiError);
   await expect(fetchConfig(signal)).rejects.toMatchObject({ status: 429, message: "Too many requests." });
-  expect(fetchMock).toHaveBeenCalledWith("/api/config", expect.objectContaining({ signal }));
-  vi.unstubAllGlobals();
+  expect(fetchMock).toHaveBeenCalledWith("/api/config", expect.objectContaining({ signal: expect.any(AbortSignal) }));
+});
+
+it("bounds a stalled request and forwards caller cancellation before the deadline", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("fetch", (_path: string, { signal }: { signal: AbortSignal }) =>
+    new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason))),
+  );
+  const user = new AbortController();
+  const first = fetchConfig(user.signal);
+  user.abort();
+  await expect(first).rejects.toMatchObject({ name: "AbortError" });
+  expect(vi.getTimerCount()).toBe(0);
+
+  const second = fetchConfig();
+  vi.advanceTimersByTime(15_000);
+  await expect(second).rejects.toThrow(/too long to respond/);
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it("sends the scenario id with the demo request", async () => {
@@ -24,7 +45,6 @@ it("sends the scenario id with the demo request", async () => {
   const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
   expect(body.scenario_id).toBe("quiet_checkout");
   expect(body.route).toBe("raw");
-  vi.unstubAllGlobals();
 });
 
 it("retries a session read while the report is still saving", async () => {
@@ -37,7 +57,35 @@ it("retries a session read while the report is still saving", async () => {
   await expect(fetchSessionWhenSaved("live-1", undefined, [0, 0])).resolves.toMatchObject(record);
   expect(fetchMock).toHaveBeenCalledTimes(2);
   expect(String(fetchMock.mock.calls[0]?.[0])).toBe("/api/sessions/live-1");
-  vi.unstubAllGlobals();
+});
+
+it("handles split event delimiters and releases the stream on the terminal event", async () => {
+  const cancel = vi.fn();
+  const body = new ReadableStream({
+    start(controller) {
+      const encoder = new TextEncoder();
+      controller.enqueue(encoder.encode(': keep-alive\r\n\r\ndata: {"kind":"done"}\r\n\r'));
+      controller.enqueue(encoder.encode('\n'));
+    },
+    cancel,
+  });
+  vi.stubGlobal("fetch", async () => new Response(body));
+  const onEvent = vi.fn();
+  await streamSession("s-1", onEvent, new AbortController().signal);
+  expect(onEvent).toHaveBeenCalledExactlyOnceWith({ kind: "done" });
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(body.locked).toBe(false);
+});
+
+it("rejects an interrupted demo stream without claiming the report was saved", async () => {
+  vi.stubGlobal("fetch", async () => new Response('data: {"kind":"turn"}\n\n'));
+  await expect(streamSession("s-1", vi.fn(), new AbortController().signal)).rejects.toThrow(/ended early/);
+});
+
+it("cleans up sensitive text and reports failure when clipboard access is unavailable", async () => {
+  vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn().mockRejectedValue(new Error("Denied")) } });
+  await expect(copyText("Sample session notes")).resolves.toBe(false);
+  expect(document.body.querySelector("textarea")).toBeNull();
 });
 
 it("waits long enough for a live call's report to be extracted", () => {

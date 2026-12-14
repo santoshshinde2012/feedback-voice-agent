@@ -52,54 +52,102 @@ export function bindRemoteAudioPlayback(root?: Node): RemotePlayback {
   };
 }
 
-export async function startLiveCall(input: {
+interface LiveCallInput {
   sessionId: string;
   route: string;
   pipeline: string;
   onUserText: (text: string) => void;
   onBotText: (text: string) => void;
-  onState: (state: string) => void;
-}): Promise<LiveCall> {
+  onState: (state: "connected" | "disconnected" | "error") => void;
+}
+
+export async function startLiveCall(input: LiveCallInput, signal?: AbortSignal): Promise<LiveCall> {
   const { PipecatClient } = await import("@pipecat-ai/client-js");
   const { SmallWebRTCTransport } = await import("@pipecat-ai/small-webrtc-transport");
+  signal?.throwIfAborted();
   const playback = bindRemoteAudioPlayback();
+  let connected = false;
+  let closed = false;
+  let micError: Error | undefined;
+
+  // Close playback before the transport. Its disconnect can emit callbacks synchronously.
+  function release() {
+    closed = true;
+    signal?.removeEventListener("abort", cancel);
+    playback.stop();
+  }
+
+  async function disconnect() {
+    if (closed) return;
+    release();
+    try {
+      await client.disconnect();
+    } catch (error) {
+      client.tracks().local.audio?.stop();
+      throw error;
+    }
+  }
+
+  function cancel() {
+    void disconnect().catch(() => undefined);
+  }
+
   const client = new PipecatClient({
     transport: new SmallWebRTCTransport(),
     enableMic: true,
     enableCam: false,
     callbacks: {
-      onConnected: () => input.onState("connected"),
-      onDisconnected: () => input.onState("disconnected"),
-      onTrackStarted: playback.onTrackStarted,
+      onConnected: () => {
+        if (!closed) input.onState("connected");
+      },
+      onDisconnected: () => {
+        if (closed) return;
+        release();
+        if (connected) input.onState("disconnected");
+      },
+      onTrackStarted: (track, participant) => {
+        // A pending permission prompt can resolve after the Studio has gone away.
+        if (closed && participant?.local) track.stop();
+        else if (!closed) playback.onTrackStarted(track, participant);
+      },
       onTrackStopped: playback.onTrackStopped,
       onUserTranscript: (data: { text?: string; final?: boolean }) => {
-        if (data.final === false || !data.text) return;
-        input.onUserText(data.text);
+        if (!closed && data.final !== false && data.text) input.onUserText(data.text);
       },
       onBotTranscript: (data: { text?: string }) => {
-        if (data.text) input.onBotText(data.text);
+        if (!closed && data.text) input.onBotText(data.text);
       },
-      onError: () => input.onState("error"),
+      onDeviceError: (error) => {
+        // Pipecat can still join a call without a microphone.
+        if (closed || connected || !error.devices.includes("mic")) return;
+        micError = new Error(
+          error.type === "permissions" ? "Microphone permission denied." : "The microphone is unavailable.",
+        );
+        cancel();
+      },
+      onError: () => {
+        if (!closed) input.onState("error");
+      },
     },
   });
-  await client.connect({
-    webrtcRequestParams: {
-      endpoint: "/api/webrtc/offer",
-      requestData: {
-        session_id: input.sessionId,
-        route: input.route,
-        pipeline: input.pipeline,
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    await client.connect({
+      webrtcRequestParams: {
+        endpoint: "/api/webrtc/offer",
+        requestData: {
+          session_id: input.sessionId,
+          route: input.route,
+          pipeline: input.pipeline,
+        },
       },
-    },
-  });
-  return {
-    disconnect: async () => {
-      playback.stop();
-      await client.disconnect();
-    },
-    setMicEnabled: (enabled: boolean) => {
-      const toggle = client as { enableMic?: (on: boolean) => void };
-      toggle.enableMic?.(enabled);
-    },
-  };
+    });
+    if (closed) throw new Error("The call ended before it connected.");
+    connected = true;
+  } catch (error) {
+    if (client.state === "disconnecting" || client.state === "disconnected") release();
+    else cancel();
+    throw micError ?? error;
+  }
+  return { disconnect, setMicEnabled: (enabled) => client.enableMic(enabled) };
 }

@@ -1,4 +1,4 @@
-"""Demo sessions and saved-session lookup."""
+"""Start demos and stream session events."""
 
 import asyncio
 import logging
@@ -6,18 +6,20 @@ import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
-from fastapi import APIRouter, Request
-from fastapi.responses import Response, StreamingResponse
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from feedback_agent.api.http import download, enforce_rate_limit, parse_filter, saved_record
-from feedback_agent.api.security import enforce_local_control
+from feedback_agent.api.http import enforce_rate_limit
 from feedback_agent.api.throttle import SlidingWindowLimiter
-from feedback_agent.application.runtime import StudioServices
+from feedback_agent.application.demo_call import DemoFeedbackUseCase
 from feedback_agent.domain.enums import DemoScenarioId, IsolationRoute, VoicePipelineMode
 from feedback_agent.domain.models import SessionEvent
+from feedback_agent.ports.events import SessionEventBus
 
 logger = logging.getLogger(__name__)
+_HEARTBEAT_SECONDS = 15.0
+_IDLE_STREAM_SECONDS = 30 * 60
 
 
 class DemoBody(BaseModel):
@@ -30,16 +32,20 @@ class DemoBody(BaseModel):
     wait: bool = False
 
 
-def sessions_router(services: StudioServices, demo_limit: SlidingWindowLimiter) -> APIRouter:
+def sessions_router(
+    demo: DemoFeedbackUseCase,
+    events: SessionEventBus,
+    default_pace_ms: int,
+    demo_limit: SlidingWindowLimiter,
+) -> APIRouter:
     router = APIRouter()
 
     @router.post("/api/demo/sessions")
     async def start_demo(body: DemoBody, request: Request) -> dict[str, Any]:
-        enforce_local_control(request)
         enforce_rate_limit(request, demo_limit, "demo")
-        pace = services.config.demo_pace_ms if body.pace_ms is None else body.pace_ms
+        pace = default_pace_ms if body.pace_ms is None else body.pace_ms
         if body.wait:
-            record = await services.demo.run(
+            record = await demo.run(
                 route=body.route,
                 pipeline_mode=body.pipeline,
                 pace_ms=pace,
@@ -51,10 +57,14 @@ def sessions_router(services: StudioServices, demo_limit: SlidingWindowLimiter) 
                 "feedback": record.model_dump(mode="json"),
             }
         session_id = str(uuid.uuid4())
+        # A listener can connect before the background task has had a chance to run.
+        await events.publish(
+            SessionEvent(session_id=session_id, kind="status", payload={"state": "queued"})
+        )
 
         async def _run() -> None:
             try:
-                await services.demo.run(
+                await demo.run(
                     route=body.route,
                     pipeline_mode=body.pipeline,
                     pace_ms=pace,
@@ -63,7 +73,7 @@ def sessions_router(services: StudioServices, demo_limit: SlidingWindowLimiter) 
                 )
             except Exception as exc:
                 logger.error("demo session failed error_type=%s", type(exc).__name__)
-                await services.events.publish(
+                await events.publish(
                     SessionEvent(
                         session_id=session_id,
                         kind="error",
@@ -78,44 +88,30 @@ def sessions_router(services: StudioServices, demo_limit: SlidingWindowLimiter) 
 
     @router.get("/api/demo/sessions/{session_id}/events")
     async def demo_events(session_id: str, request: Request) -> StreamingResponse:
-        enforce_local_control(request)
-        queue = services.events.subscribe(session_id)
+        if not events.has_session(session_id):
+            raise HTTPException(404, "Unknown or expired session stream.")
 
         async def generate() -> AsyncIterator[str]:
+            queue = events.subscribe(session_id)
+            last_event = asyncio.get_running_loop().time()
             try:
                 while True:
                     if await request.is_disconnected():
                         break
                     try:
-                        event = await asyncio.wait_for(queue.get(), timeout=15.0)
+                        event = await asyncio.wait_for(queue.get(), timeout=_HEARTBEAT_SECONDS)
                     except TimeoutError:
+                        if asyncio.get_running_loop().time() - last_event >= _IDLE_STREAM_SECONDS:
+                            break
                         yield ": keep-alive\n\n"
                         continue
+                    last_event = asyncio.get_running_loop().time()
                     yield f"event: {event.kind}\ndata: {event.model_dump_json()}\n\n"
                     if event.kind in {"done", "error"}:
                         break
             finally:
-                services.events.unsubscribe(session_id, queue)
+                events.unsubscribe(session_id, queue)
 
         return StreamingResponse(generate(), media_type="text/event-stream")
-
-    @router.get("/api/sessions/export.csv")
-    async def export_sessions_csv(
-        request: Request,
-        limit: int = 200,
-        route: str | None = None,
-        pipeline: str | None = None,
-        sentiment: str | None = None,
-        q: str = "",
-    ) -> Response:
-        enforce_local_control(request)
-        query = parse_filter(limit, route, pipeline, sentiment, q)
-        filename, body = await services.export.as_csv(query)
-        return download(filename, body, "text/csv; charset=utf-8")
-
-    @router.get("/api/sessions/{session_id}")
-    async def get_session(session_id: str, request: Request) -> dict[str, Any]:
-        enforce_local_control(request)
-        return await saved_record(services, session_id)
 
     return router

@@ -55,3 +55,22 @@ async def test_error_envelope_hides_nothing_secret(api_client: AsyncClient) -> N
     assert blocked.status_code == 403
     assert blocked.json()["code"] == "local_only"
     assert "sk-" not in blocked.text
+
+
+async def test_missing_reports_and_http_errors_use_the_same_envelope(
+    api_client: AsyncClient,
+) -> None:
+    for path in (
+        "/api/feedback/absent/export.md",
+        "/api/feedback/absent/export.json",
+        "/api/sessions/absent",
+        "/api/unknown",
+    ):
+        response = await api_client.get(path)
+        assert response.status_code == 404
+        assert response.json()["code"] == "not_found"
+        assert response.json()["request_id"] == response.headers["x-request-id"]
+    response = await api_client.post("/api/feedback/stats")
+    assert response.status_code == 405
+    assert "GET" in response.headers["allow"]
+    assert response.json()["code"] == "method_not_allowed"

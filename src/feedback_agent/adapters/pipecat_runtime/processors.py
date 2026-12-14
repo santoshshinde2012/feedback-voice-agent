@@ -89,6 +89,7 @@ class RouteAudioProcessor(FrameProcessor):
         self._queue: deque[InputAudioRawFrame] = deque()
         self._wake = asyncio.Event()
         self._worker: asyncio.Task[None] | None = None
+        self._stopped = False
         self._carry = b""
         self._pending: deque[InputAudioRawFrame] = deque()
         self._cleaned = bytearray()
@@ -96,6 +97,8 @@ class RouteAudioProcessor(FrameProcessor):
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         if direction == FrameDirection.DOWNSTREAM and isinstance(frame, InputAudioRawFrame):
+            if self._stopped:
+                return
             self.frames_in += 1
             if self._isolator.route is not IsolationRoute.RAW and not self.fell_back:
                 backlog_s = self._backlog_s(frame.sample_rate or 16000)
@@ -112,11 +115,17 @@ class RouteAudioProcessor(FrameProcessor):
 
     async def stop_worker(self) -> None:
         """Stop cleaning. Frames still held are dropped along with the call."""
+        self._stopped = True
         worker = self._worker
-        self._worker = None
-        if worker is not None:
-            worker.cancel()
-            await asyncio.gather(worker, return_exceptions=True)
+        try:
+            if worker is not None:
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+        finally:
+            self._worker = None
+            self._discard_held()
+            if self._share is not None:
+                self._share.close()
 
     async def cleanup(self) -> None:
         await self.stop_worker()
@@ -196,11 +205,14 @@ class RouteAudioProcessor(FrameProcessor):
 
     def _take_held(self) -> list[InputAudioRawFrame]:
         held = list(self._pending) + list(self._queue)
+        self._discard_held()
+        return held
+
+    def _discard_held(self) -> None:
         self._pending.clear()
         self._queue.clear()
         self._carry = b""
         self._cleaned.clear()
-        return held
 
     async def _release_held_raw(self) -> None:
         """Catch up after a slow reply: send what is held unchanged, then clean again."""

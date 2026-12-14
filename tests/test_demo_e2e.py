@@ -164,3 +164,32 @@ async def test_three_scenarios_are_distinct_and_keep_the_route() -> None:
     assert quiet.telemetry.clipped_words == 0
     assert quiet.telemetry.leaked_background_words == 0
     assert quiet.route_mode is IsolationRoute.KRISP_ISOLATION
+
+
+async def test_demo_releases_the_cleaner_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    lifecycle: list[str] = []
+
+    async def connect(self: DeterministicVoiceCleaner) -> None:
+        lifecycle.append("connect")
+
+    async def close(self: DeterministicVoiceCleaner) -> None:
+        lifecycle.append("close")
+
+    async def fail(self: DeterministicVoiceCleaner, frame: object) -> None:
+        lifecycle.append("clean")
+        raise RuntimeError("failed cleaning")
+
+    monkeypatch.setattr(DeterministicVoiceCleaner, "connect", connect)
+    monkeypatch.setattr(DeterministicVoiceCleaner, "aclose", close)
+    monkeypatch.setattr(DeterministicVoiceCleaner, "clean", fail)
+    bus = MemoryEventBus()
+    store = MemoryFeedbackRepository()
+    with pytest.raises(RuntimeError, match="failed cleaning"):
+        await _use_case(bus, store).run(
+            session_id="failed",
+            route=IsolationRoute.KRISP_SPLIT_PATH,
+            pipeline_mode=VoicePipelineMode.MODULAR,
+        )
+    assert lifecycle == ["connect", "clean", "close"]
+    assert not await store.list_recent()
+    assert all(event.kind != "done" for event in bus.history("failed"))

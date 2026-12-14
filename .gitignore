@@ -11,8 +11,14 @@ dist/
 build/
 
 .env
+.env.*
+!.env.example
 data/
 *.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
 
 web/node_modules/
 web/dist/

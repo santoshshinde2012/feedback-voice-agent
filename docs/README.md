@@ -65,6 +65,12 @@ With Split Path, the agent can keep speaking through a background conversation w
 
 Open [System & Architecture](http://127.0.0.1:7865/system) between calls to inspect the selected audio route, pipeline stages and SQLite status. Provider readiness reflects configuration. The [provider checks](testing.md#provider-checks) exercise real connections and can incur charges.
 
-The [recorded WebRTC call](assets/demo-live.mp4) shows an earlier Studio layout. Follow [live setup](live-setup.md#make-a-call) for the current microphone controls and permissions.
+## Watch a live call
+
+[View the live demo GIF](assets/demo-live.gif) · [Watch the full call with sound and captions (1 min 49 sec)](assets/demo-live.mp4)
+
+The recording follows a generated caller through a WebRTC interview using **Modular** and **Krisp Split Path** with OpenAI and Krisp Cloud. Open the transcript to see how the caller qualified their permission to follow up. They agreed to email about the login problem. We captured the screen and generated voices separately from the app.
+
+To try the same route, follow [Krisp Cloud setup](live-setup.md#krisp-cloud) and [make a call](live-setup.md#make-a-call). Live calls use metered services.
 
 [Project overview](../README.md) · [Configuration template](../.env.example) · [Make targets](../Makefile)

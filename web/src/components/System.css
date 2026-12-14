@@ -1,0 +1,32 @@
+.system-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--gap);
+}
+.system-grid .widget-body { display: flex; flex-direction: column; }
+.check-list { flex: 1; display: grid; font-size: 13px; margin-block: -10px; }
+.check-list li { display: flex; align-items: center; justify-content: space-between; padding-block: 12px; gap: 12px; }
+.check-list li + li { border-top: 1px solid var(--divider); }
+.check-list p { font-size: 12px; margin-top: 2px; }
+.budget li { display: grid; grid-template-columns: 2fr 3fr; }
+.budget span { text-align: right; text-wrap: pretty; }
+.call-info { background: var(--tint); color: var(--blue); padding: 14px; border-radius: 10px; margin-top: 20px; font-size: 13px; font-weight: 600; }
+.call-info p { display: flex; align-items: center; gap: 7px; }
+.call-info p + p { color: var(--secondary); font-size: 12px; font-weight: 500; margin-top: 4px; }
+.architecture { grid-column: 1 / -1; }
+.layers { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.layers li { border-radius: 10px; padding: 14px; background: var(--soft); font-size: 13px; color: var(--secondary); }
+.layers strong { display: block; margin-bottom: 7px; color: var(--blue); }
+.architecture h3 { margin: 20px 0 10px; }
+.stages { display: flex; flex-wrap: wrap; gap: 8px; }
+.stages li { padding: 6px 10px; border: 1px solid var(--line); border-radius: 7px; color: var(--secondary); font-size: 12px; }
+@container workspace (max-width: 855px) {
+  .system-grid { grid-template-columns: minmax(0, 1fr); }
+  .layers { grid-template-columns: minmax(0, 1fr); }
+  .layers li { display: grid; grid-template-columns: 130px 1fr; }
+  .layers strong { margin: 0; }
+}
+@container workspace (max-width: 465px) {
+  .budget li, .layers li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .budget span { text-align: left; }
+}

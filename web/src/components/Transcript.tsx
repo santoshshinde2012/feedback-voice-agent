@@ -1,12 +1,29 @@
+import { MessagesSquare } from "lucide-react";
+import { useEffect, useRef } from "react";
 import { decorateTurn } from "../highlight";
 import type { TranscriptTurn } from "../types";
 
 export function Transcript({ turns, receivedAt }: { turns: TranscriptTurn[]; receivedAt?: Record<number, string> }) {
+  const list = useRef<HTMLOListElement>(null);
+  const following = useRef(true);
+  useEffect(() => {
+    if (!turns.length) following.current = true;
+    if (receivedAt && list.current && following.current) list.current.scrollTop = list.current.scrollHeight;
+  }, [turns, receivedAt]);
+
   if (turns.length === 0) {
-    return <p className="empty-copy">The conversation appears here, one turn at a time.</p>;
+    return (
+      <div className="empty-copy">
+        <MessagesSquare size={28} />
+        <strong>Waiting for conversation</strong>
+        <p>Each turn will appear here as the call progresses.</p>
+      </div>
+    );
   }
   return (
-    <ol className="bubbles" aria-label="Transcript">
+    <ol className="bubbles" aria-label="Transcript" ref={list} onScroll={({ currentTarget }) => {
+      following.current = currentTarget.scrollHeight - currentTarget.clientHeight - currentTarget.scrollTop < 32;
+    }}>
       {turns.map((turn) => {
         const spans = decorateTurn(turn.text, turn.leaked_background, turn.clipped_words);
         const filtered = turn.leaked_background.length > 0 && !turn.false_barge_in && turn.route !== "raw";

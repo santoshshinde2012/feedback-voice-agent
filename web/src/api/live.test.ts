@@ -1,5 +1,15 @@
 import { bindRemoteAudioPlayback } from "./live";
 
+beforeEach(() => {
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
 it("plays remote bot audio and removes the element when the call ends", () => {
   class FakeStream {
     tracks: MediaStreamTrack[];
@@ -21,10 +31,11 @@ it("plays remote bot audio and removes the element when the call ends", () => {
   expect(audio?.autoplay).toBe(true);
   expect(audio?.getAttribute("playsinline")).toBe("");
   expect(audio?.hidden).toBe(true);
+  expect(audio?.play).toHaveBeenCalledOnce();
   expect(document.querySelectorAll("audio")).toHaveLength(1);
   playback.stop();
+  expect(audio?.pause).toHaveBeenCalledOnce();
   expect(document.querySelector("audio")).toBeNull();
-  vi.unstubAllGlobals();
 });
 
 it("adds the agent's audio to the page body by default", () => {
@@ -36,5 +47,4 @@ it("adds the agent's audio to the page body by default", () => {
   expect(document.body.querySelectorAll("audio")).toHaveLength(1);
   playback.stop();
   expect(document.querySelector("audio")).toBeNull();
-  vi.unstubAllGlobals();
 });

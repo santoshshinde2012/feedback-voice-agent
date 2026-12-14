@@ -1,9 +1,12 @@
-import { Copy, Download, MessageSquare, Search, Shield, Smile, Star } from "lucide-react";
+import { ChevronDown, Download, FileText, MessageSquare, Plus, Search, Shield, Smile, Star } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
-import { copyText } from "../api";
 import type { FeedbackRecord, FeedbackStats } from "../types";
+import { labelRoute } from "../feedback";
+import { AudioMetrics } from "./AudioMetrics";
+import { CopyReportButton } from "./CopyReportButton";
 import { Transcript } from "./Transcript";
 import { Widget } from "./Widget";
+import "./Reports.css";
 
 const emptyStats: FeedbackStats = {
   total_calls: 0,
@@ -14,6 +17,8 @@ const emptyStats: FeedbackStats = {
 
 export function Reports({
   records,
+  loading = false,
+  failed = false,
   stats,
   selectedId,
   onSelect,
@@ -23,6 +28,8 @@ export function Reports({
   onQuery,
 }: {
   records: FeedbackRecord[];
+  loading?: boolean;
+  failed?: boolean;
   stats: FeedbackStats | null;
   selectedId: string;
   onSelect: (id: string) => void;
@@ -39,25 +46,29 @@ export function Reports({
     [records, selectedId],
   );
 
-  if (totals.total_calls === 0 && records.length === 0 && !query.q && !query.route && !query.pipeline && !query.sentiment) {
+  if (!loading && !failed && totals.total_calls === 0 && records.length === 0 && !query.q && !query.route && !query.pipeline && !query.sentiment) {
     return (
-      <div className="bento">
-        <Widget className="span-12" title="Feedback Reports" subtitle="No sessions yet">
-          <p className="muted">Run a $0 demo. The report keeps the transcript and the score. The audio is not stored.</p>
-          <button type="button" className="primary" onClick={onOpenStudio}>New session</button>
-        </Widget>
-      </div>
+      <Widget className="reports-empty" bare>
+        <div className="empty-copy">
+          <FileText size={28} />
+          <h2>No sessions yet</h2>
+          <p>Start a call or run a $0 demo to see the transcript, score and notes here.</p>
+          <button type="button" className="primary" onClick={onOpenStudio}><Plus size={16} /> New session</button>
+        </div>
+      </Widget>
     );
   }
 
   return (
-    <div className="bento">
-      <Kpi title="Total Sessions" value={String(totals.total_calls)} hint="Saved calls" icon={<MessageSquare size={16} />} />
-      <Kpi title="Average CSAT" value={totals.average_csat.toFixed(1)} hint="Mean score, 1 to 5" icon={<Star size={16} />} />
-      <Kpi title="Positive Sentiment" value={`${totals.positive_sentiment_pct.toFixed(0)}%`} hint="Share of positive notes" icon={<Smile size={16} />} />
-      <Kpi title="Noise Blocked" value={String(totals.barge_ins_prevented)} hint="Prevented barge-ins" icon={<Shield size={16} />} />
+    <div className="reports-grid">
+      <div className="kpis">
+        <Kpi title="Total Sessions" value={String(totals.total_calls)} hint="Saved calls" icon={<MessageSquare size={16} />} />
+        <Kpi title="Average CSAT" value={totals.average_csat.toFixed(1)} hint="Mean score, 1 to 5" icon={<Star size={16} />} />
+        <Kpi title="Positive Sentiment" value={`${totals.positive_sentiment_pct.toFixed(0)}%`} hint="Share of positive notes" icon={<Smile size={16} />} />
+        <Kpi title="Noise Blocked" value={String(totals.barge_ins_prevented)} hint="Prevented barge-ins in demos" icon={<Shield size={16} />} />
+      </div>
 
-      <Widget className="span-12 toolbar" bare>
+      <Widget className="reports-toolbar" bare>
         <form
           className="filters"
           onSubmit={(event) => {
@@ -67,27 +78,29 @@ export function Reports({
         >
           <label className="search">
             <Search size={16} />
-            <input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Search summary or transcript" aria-label="Search feedback" />
+            <input maxLength={80} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Search reports" aria-label="Search feedback" />
           </label>
-          <select aria-label="Filter by sentiment" value={query.sentiment} onChange={(event) => onQuery({ ...query, sentiment: event.target.value })}>
-            <option value="">All sentiments</option>
-            <option value="positive">Positive</option>
-            <option value="mixed">Mixed</option>
-            <option value="neutral">Neutral</option>
-            <option value="negative">Negative</option>
-          </select>
-          <select aria-label="Filter by isolation route" value={query.route} onChange={(event) => onQuery({ ...query, route: event.target.value })}>
-            <option value="">All routes</option>
-            <option value="krisp_split_path">Krisp Split Path</option>
-            <option value="krisp_isolation">Krisp Isolation</option>
-            <option value="raw">Raw Mic</option>
-          </select>
-          <select aria-label="Filter by pipeline" value={query.pipeline} onChange={(event) => onQuery({ ...query, pipeline: event.target.value })}>
-            <option value="">All pipelines</option>
-            <option value="modular">Modular STT→LLM→TTS</option>
-            <option value="realtime">OpenAI Realtime</option>
-          </select>
-          <button type="submit" className="ghost">Search</button>
+          <div className="filter-fields">
+            <select aria-label="Filter by sentiment" value={query.sentiment} onChange={(event) => onQuery({ ...query, sentiment: event.target.value })}>
+              <option value="">All sentiments</option>
+              <option value="positive">Positive</option>
+              <option value="mixed">Mixed</option>
+              <option value="neutral">Neutral</option>
+              <option value="negative">Negative</option>
+            </select>
+            <select aria-label="Filter by isolation route" value={query.route} onChange={(event) => onQuery({ ...query, route: event.target.value })}>
+              <option value="">All routes</option>
+              <option value="krisp_split_path">Krisp Split Path</option>
+              <option value="krisp_isolation">Krisp Isolation</option>
+              <option value="raw">Raw Mic</option>
+            </select>
+            <select aria-label="Filter by pipeline" value={query.pipeline} onChange={(event) => onQuery({ ...query, pipeline: event.target.value })}>
+              <option value="">All pipelines</option>
+              <option value="modular">Modular</option>
+              <option value="realtime">OpenAI Realtime</option>
+            </select>
+          </div>
+          <button type="submit" className="primary">Search</button>
           <button type="button" className="ghost" onClick={() => { setDraft(""); onQuery({ route: "", pipeline: "", sentiment: "", q: "" }); }}>Reset</button>
           <a className="ghost" href={csvHref(query)} onClick={() => notify("CSV download started")}>
             <Download size={14} /> Export CSV
@@ -95,12 +108,14 @@ export function Reports({
         </form>
       </Widget>
 
-      <Widget className="span-4 row-detail" title="Sessions" subtitle={`${records.length} shown`} bodyClassName="scroll-body">
-        <ul className="session-list" aria-label="Saved sessions">
-          {records.length === 0 ? <li className="muted">No sessions match those filters.</li> : null}
+      <Widget className="sessions" title="Sessions" icon={<MessageSquare size={18} />} actions={<span className="tag">{records.length} shown</span>}>
+        <ul className="session-list" aria-label="Saved sessions" aria-busy={loading}>
+          {records.length === 0 && (
+            <li className="muted">{loading ? "Loading reports…" : failed ? "Reports unavailable." : "No sessions match those filters."}</li>
+          )}
           {records.map((record) => (
             <li key={record.session_id}>
-              <button type="button" className={selected?.session_id === record.session_id ? "on" : ""} onClick={() => onSelect(record.session_id)}>
+              <button type="button" aria-pressed={selected?.session_id === record.session_id} className={selected?.session_id === record.session_id ? "on" : ""} onClick={() => onSelect(record.session_id)}>
                 <span className="row-top">
                   <strong>{record.product_area}</strong>
                   <em className="tag tag-info num">{record.csat_score}/5</em>
@@ -116,15 +131,13 @@ export function Reports({
       </Widget>
 
       <Widget
-        className="span-8 row-detail"
+        className="report-detail"
         title={selected ? selected.product_area : "Report"}
-        subtitle={selected ? `${selected.source} · ${labelRoute(selected.route_mode)}` : "Select a session"}
+        subtitle={selected ? `${selected.source === "live" ? "Live" : "Demo"} · ${labelRoute(selected.route_mode)}` : "Select a session"}
         actions={selected ? (
           <>
             <span className="tag tag-info num">{selected.csat_score}/5</span>
-            <button type="button" className="ghost" onClick={() => { void copyText(reportMarkdown(selected)).then(() => notify("Markdown copied")); }}>
-              <Copy size={14} /> Copy MD
-            </button>
+            <CopyReportButton report={selected} notify={notify} label="Copy MD" />
             <a className="ghost" href={`/api/feedback/${selected.session_id}/export.md`} onClick={() => notify("Markdown download started")}>
               <Download size={14} /> MD
             </a>
@@ -133,7 +146,7 @@ export function Reports({
             </a>
           </>
         ) : null}
-        bodyClassName="scroll-body"
+        bodyClassName="prose"
       >
         {selected ? (
           <>
@@ -143,15 +156,20 @@ export function Reports({
               <Block title="Pain points" items={selected.pain_points} />
               <Block title="Follow-up actions" items={selected.action_items} />
             </div>
-            <h3>Verbatim highlights</h3>
-            <ul>{selected.highlights.map((item) => <li key={item}>{item}</li>)}</ul>
-            <p className="muted">
-              Follow-up {selected.follow_up_permitted ? "allowed" : "not requested"}. Latency{" "}
-              <span className="num">{selected.telemetry.isolation_latency_ms.toFixed(1)} ms</span>.
-              Leaked {selected.telemetry.leaked_background_words}. Barge-ins {selected.telemetry.false_barge_ins}. Clipped {selected.telemetry.clipped_words}.
-            </p>
-            <button type="button" className="ghost" onClick={() => setShowTranscript((open) => !open)}>
-              {showTranscript ? "Hide transcript" : "Show transcript"}
+            {selected.highlights.length > 0 && <Block title="Verbatim highlights" items={selected.highlights} />}
+            <div className="report-meta">
+              <span>Sentiment <strong>{selected.sentiment}</strong></span>
+              <span>Follow-up <strong>{selected.follow_up_permitted ? "Allowed" : "Not requested"}</strong></span>
+            </div>
+            <AudioMetrics
+              leaked={selected.telemetry.leaked_background_words}
+              bargeIns={selected.telemetry.false_barge_ins}
+              clipped={selected.telemetry.clipped_words}
+              latency={selected.telemetry.isolation_latency_ms}
+              latencyBasis={selected.telemetry.isolation_latency_basis}
+            />
+            <button type="button" className="disclosure" aria-expanded={showTranscript} onClick={() => setShowTranscript((open) => !open)}>
+              {showTranscript ? "Hide transcript" : "Show transcript"} <ChevronDown size={16} />
             </button>
             {showTranscript ? <Transcript turns={selected.transcript} /> : null}
           </>
@@ -163,7 +181,7 @@ export function Reports({
 
 function Kpi({ title, value, hint, icon }: { title: string; value: string; hint: string; icon: ReactNode }) {
   return (
-    <Widget className="span-3 kpi-widget" title={title} actions={<span className="icon-badge" aria-hidden="true">{icon}</span>}>
+    <Widget className="kpi-widget" title={title} actions={<span className="icon-badge" aria-hidden="true">{icon}</span>}>
       <p className="kpi-num num">{value}</p>
       <p className="muted">{hint}</p>
     </Widget>
@@ -179,12 +197,6 @@ function Block({ title, items }: { title: string; items: string[] }) {
   );
 }
 
-function reportMarkdown(record: FeedbackRecord): string {
-  const pains = record.pain_points.map((item) => `- ${item}`).join("\n");
-  const actions = record.action_items.map((item) => `- ${item}`).join("\n");
-  return `# ${record.product_area}\n\n${record.summary}\n\n## Pain points\n${pains}\n\n## Follow-up actions\n${actions}\n`;
-}
-
 function csvHref(query: { route: string; pipeline: string; sentiment: string; q: string }): string {
   const params = new URLSearchParams();
   if (query.route) params.set("route", query.route);
@@ -193,10 +205,4 @@ function csvHref(query: { route: string; pipeline: string; sentiment: string; q:
   if (query.q) params.set("q", query.q);
   const text = params.toString();
   return text ? `/api/sessions/export.csv?${text}` : "/api/sessions/export.csv";
-}
-
-function labelRoute(route: string): string {
-  if (route === "krisp_isolation") return "Krisp Isolation";
-  if (route === "krisp_split_path") return "Krisp Split Path";
-  return "Raw Mic";
 }

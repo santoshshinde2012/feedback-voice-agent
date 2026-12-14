@@ -1,5 +1,7 @@
+import { CircleDollarSign, Layers, Server, ShieldCheck } from "lucide-react";
 import type { PipelineId, RouteId, StudioConfig } from "../types";
 import { Widget } from "./Widget";
+import "./System.css";
 
 const LAYERS = [
   ["domain", "Records, routes, and hearing rules. No framework imports."],
@@ -29,35 +31,35 @@ export function SystemView({
     ["Privacy", !config.audio_stored, "No raw audio stored"],
   ] as const;
   return (
-    <div className="bento">
-      <Widget className="span-6" title="Provider readiness" subtitle="Booleans only. No secrets.">
+    <div className="system-grid">
+      <Widget icon={<Server size={18} />} title="Provider readiness">
         <ul className="check-list">
           {checks.map(([label, ready, detail]) => (
             <li key={label}>
-              <em className={ready ? "tag tag-ok" : "tag tag-warn"}>{ready ? "Ready" : "Not configured"}</em>
               <div>
                 <strong>{label}</strong>
                 <p className="muted">{detail}</p>
               </div>
+              <em className={ready ? "tag tag-ok" : "tag tag-warn"}>{ready ? "Ready" : "Not configured"}</em>
             </li>
           ))}
         </ul>
       </Widget>
-      <Widget className="span-6" title="Call cost and privacy" subtitle="Rough 3-minute estimates">
-        <ul className="check-list">
+      <Widget icon={<CircleDollarSign size={18} />} title="Call cost and privacy">
+        <ul className="check-list budget">
           {(config.budget.length > 0 ? config.budget : FALLBACK_BUDGET).map((row) => (
             <li key={row.path}>
               <strong>{row.path}</strong>
-              <span className="num">{row.estimate}</span>
+              <span className="muted">{row.estimate}</span>
             </li>
           ))}
         </ul>
-        <p className="muted card-copy">Audio from a call is not written to disk.</p>
-        <p className="muted card-copy">
-          Active route {selected?.title ?? route}. Pipeline {pipeline === "realtime" ? "OpenAI Realtime" : "Modular STT→LLM→TTS"}.
-        </p>
+        <div className="call-info">
+          <p><ShieldCheck size={16} /> {config.audio_stored ? "Call audio is stored." : "Call audio is never written to disk."}</p>
+          <p>{selected?.title ?? route} · {pipeline === "realtime" ? "OpenAI Realtime" : "Modular STT → LLM → TTS"}</p>
+        </div>
       </Widget>
-      <Widget className="span-12" title="SOLID architecture layers" subtitle="Dependency direction points inward">
+      <Widget className="architecture" icon={<Layers size={18} />} title="SOLID architecture layers">
         <ol className="layers">
           {LAYERS.map(([name, copy], index) => (
             <li key={name}>
@@ -66,6 +68,7 @@ export function SystemView({
             </li>
           ))}
         </ol>
+        <h3>{pipeline === "realtime" ? "Realtime" : "Modular"} pipeline</h3>
         <ol className="stages">
           {stages.map((stage) => <li key={stage} className="mono">{stage}</li>)}
         </ol>

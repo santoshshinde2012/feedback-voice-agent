@@ -14,10 +14,6 @@ import type {
 
 const idleCounters = { leaked: 0, bargeIns: 0, clipped: 0, turns: 0, latency: 0, latencyBasis: "" };
 
-function aborted(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
-}
-
 export function useStudioCall({
   config,
   route,
@@ -39,12 +35,13 @@ export function useStudioCall({
   const [counters, setCounters] = useState(idleCounters);
   const [seconds, setSeconds] = useState(0);
   const [muted, setMuted] = useState(false);
-  const [live, setLive] = useState<LiveCall | null>(null);
+  const [live, setLive] = useState<(LiveCall & { sessionId: string }) | null>(null);
   const [guidance, setGuidance] = useState("");
   const [report, setReport] = useState<FeedbackRecord | null>(null);
   const [scenario, setScenario] = useState<ScenarioId>("noisy_cafe");
   const abortRef = useRef<AbortController | null>(null);
-  const liveSessionRef = useRef("");
+  const finishing = useRef<AbortSignal | null>(null);
+  const nextTurn = useRef(0);
   const liveReason = liveBlocker(config, route);
   const running =
     state === "connecting" || state === "listening" || state === "speaking" || state === "extracting";
@@ -75,12 +72,13 @@ export function useStudioCall({
     setTurns((current) => [...current, turn]);
   }
 
-  async function runDemo(nextScenario?: ScenarioId) {
-    const chosenScenario = nextScenario ?? scenario;
-    if (nextScenario) setScenario(nextScenario);
+  function beginCall() {
     abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
+    abortRef.current = new AbortController();
+    finishing.current = null;
+    nextTurn.current = 0;
+    setLive(null);
+    setMuted(false);
     setGuidance("");
     setTurns([]);
     setReceivedAt({});
@@ -88,16 +86,36 @@ export function useStudioCall({
     setCounters(idleCounters);
     setSeconds(0);
     setState("connecting");
+    return abortRef.current.signal;
+  }
+
+  function showReport(saved: FeedbackRecord) {
+    setReport(saved);
+    setCounters(countersFrom(saved.telemetry));
+    onSaved(saved);
+    setState("saved");
+    notify("Report saved");
+  }
+
+  async function runDemo(nextScenario?: ScenarioId) {
+    const chosenScenario = nextScenario ?? scenario;
+    if (nextScenario) {
+      setScenario(nextScenario);
+      setMode("demo");
+    }
+    const signal = beginCall();
     try {
       const { sessionId } = await startDemo(
         { route, pipeline, paceMs: config.demo_pace_ms, scenarioId: chosenScenario },
-        controller.signal,
+        signal,
       );
+      if (signal.aborted) return;
       setState("listening");
       let failed = false;
       await streamSession(
         sessionId,
         (event) => {
+          if (signal.aborted) return;
           if (event.kind === "turn") {
             const turn = event.payload.turn as TranscriptTurn;
             stamp(turn);
@@ -113,18 +131,15 @@ export function useStudioCall({
             setGuidance(String(event.payload.message ?? "The demo call failed."));
           }
         },
-        controller.signal,
+        signal,
       );
-      if (controller.signal.aborted || failed) return;
+      if (signal.aborted || failed) return;
       setState("extracting");
-      const saved = await fetchRecord(sessionId, controller.signal);
-      if (controller.signal.aborted) return;
-      setReport(saved);
-      onSaved(saved);
-      setState("saved");
-      notify("Report saved");
+      const saved = await fetchRecord(sessionId, signal);
+      if (signal.aborted) return;
+      showReport(saved);
     } catch (error) {
-      if (aborted(error) || controller.signal.aborted) return;
+      if (signal.aborted) return;
       setState("error");
       setGuidance(error instanceof Error ? error.message : "The demo call failed.");
     }
@@ -135,32 +150,32 @@ export function useStudioCall({
       setGuidance(liveReason);
       return;
     }
-    setGuidance("");
-    setTurns([]);
-    setReceivedAt({});
-    setReport(null);
-    setCounters(idleCounters);
-    setSeconds(0);
-    setState("connecting");
+    const signal = beginCall();
     try {
-      const opened = await openLiveSession({ route, pipeline });
-      liveSessionRef.current = opened.sessionId;
+      const { sessionId } = await openLiveSession({ route, pipeline }, signal);
+      if (signal.aborted) return;
       const call = await startLiveCall({
-        sessionId: opened.sessionId,
+        sessionId,
         route,
         pipeline,
-        onState: (next) => setState(next === "connected" ? "listening" : next === "error" ? "error" : "idle"),
+        onState: (next) => {
+          if (signal.aborted) return;
+          if (next === "connected") setState("listening");
+          if (next === "disconnected") void finishLive(sessionId, signal);
+          if (next === "error") setGuidance("The live connection encountered an error.");
+        },
         onUserText: (text) => pushLive("caller", text),
         onBotText: (text) => pushLive("agent", text),
-      });
-      setLive(call);
+      }, signal);
+      if (signal.aborted || finishing.current === signal) return;
+      setLive({ ...call, sessionId });
       setState("listening");
     } catch (error) {
-      liveSessionRef.current = "";
+      if (signal.aborted) return;
       setState("error");
       const message = error instanceof Error ? error.message : "The live call did not start.";
       setGuidance(
-        message.includes("Permission") || message.includes("NotAllowed")
+        /permission|notallowed/i.test(message)
           ? "The browser blocked the microphone. Allow microphone access and try again."
           : message,
       );
@@ -168,58 +183,59 @@ export function useStudioCall({
   }
 
   function pushLive(role: TranscriptTurn["role"], text: string) {
-    const at = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    setTurns((current) => {
-      const turn: TranscriptTurn = {
-        turn_index: current.length,
-        role,
-        text,
-        leaked_background: [],
-        clipped_words: [],
-        false_barge_in: false,
-        clipped: false,
-        route,
-        pipeline_mode: pipeline,
-      };
-      setReceivedAt((times) => ({ ...times, [turn.turn_index]: at }));
-      return [...current, turn];
+    stamp({
+      turn_index: nextTurn.current++,
+      role,
+      text,
+      leaked_background: [],
+      clipped_words: [],
+      false_barge_in: false,
+      clipped: false,
+      route,
+      pipeline_mode: pipeline,
     });
     setCounters((current) => ({ ...current, turns: current.turns + 1 }));
     setState(role === "agent" ? "speaking" : "listening");
   }
 
-  async function endCall() {
-    const sessionId = liveSessionRef.current;
-    if (live) {
-      await live.disconnect();
-      setLive(null);
-    }
-    if (!sessionId) {
-      setState("saved");
-      notify("Call ended");
-      return;
-    }
+  async function finishLive(sessionId: string, signal: AbortSignal, call?: LiveCall) {
+    // An End click and a peer disconnect can arrive before React commits the next render.
+    if (signal.aborted || finishing.current === signal) return;
+    finishing.current = signal;
+    setLive(null);
+    setMuted(false);
     setState("extracting");
     try {
-      const saved = await fetchSessionWhenSaved(sessionId);
-      setReport(saved);
-      setCounters(countersFrom(saved.telemetry));
-      onSaved(saved);
-      setState("saved");
-      notify("Report saved");
+      await call?.disconnect();
+      if (signal.aborted) return;
+      const saved = await fetchSessionWhenSaved(sessionId, signal);
+      if (signal.aborted) return;
+      setGuidance("");
+      showReport(saved);
     } catch {
-      setState("saved");
-      notify("Call ended");
-    } finally {
-      liveSessionRef.current = "";
+      if (signal.aborted) return;
+      setState("error");
+      setGuidance("Unable to confirm the report was saved. Check Feedback Reports shortly.");
     }
   }
 
+  async function endCall() {
+    const controller = abortRef.current;
+    if (!controller || state === "extracting") return;
+    if (live) {
+      await finishLive(live.sessionId, controller.signal, live);
+      return;
+    }
+    controller.abort();
+    setState("idle");
+    notify(mode === "demo" ? "Demo playback stopped" : "Connection canceled");
+  }
+
   function toggleMute() {
+    if (!live) return;
     const next = !muted;
+    live.setMicEnabled(!next);
     setMuted(next);
-    live?.setMicEnabled(!next);
-    if (mode === "demo") notify("The demo call does not use your microphone.");
   }
 
   return {

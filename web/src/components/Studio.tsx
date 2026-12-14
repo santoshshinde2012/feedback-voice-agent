@@ -1,9 +1,14 @@
-import { Copy, Mic, MicOff, Phone, PhoneOff, Sparkles } from "lucide-react";
-import { copyText } from "../api";
+import { Activity, AudioLines, FileText, MessagesSquare, Mic, MicOff, Phone, PhoneOff, Play, Smile } from "lucide-react";
+import { labelRoute } from "../feedback";
+import { AudioMetrics } from "./AudioMetrics";
+import { CopyReportButton } from "./CopyReportButton";
 import { useStudioCall } from "../hooks/useStudioCall";
 import type { CallState, FeedbackRecord, PipelineId, RouteId, ScenarioId, StudioConfig } from "../types";
 import { Transcript } from "./Transcript";
 import { Widget } from "./Widget";
+import "./Studio.css";
+
+const WAVE_HEIGHTS = [3, 6, 11, 6, 14, 23, 10, 17, 31, 50, 29, 14, 24, 39, 19, 10, 18, 8, 12, 5];
 
 const SCENARIOS: { id: ScenarioId; title: string }[] = [
   { id: "noisy_cafe", title: "Noisy Café" },
@@ -49,49 +54,53 @@ export function Studio({
     toggleMute,
   } = useStudioCall({ config, route, pipeline, onSaved, notify });
 
-  const routeLabel = route === "raw" ? "Raw Mic" : route === "krisp_isolation" ? "Krisp Isolation" : "Krisp Split Path";
+  const wave = (
+    <span className="wave">
+      {WAVE_HEIGHTS.map((height, i) => <i key={i} style={{ height, animationDelay: `-${i * 0.13}s` }} />)}
+    </span>
+  );
 
   return (
-    <div className="bento">
-      <Widget className="span-12 toolbar" bare>
+    <div className="studio-grid">
+      <Widget className="studio-toolbar" bare>
         <div className="seg-group">
           <span>Pipeline</span>
           <div className="seg" role="group" aria-label="OpenAI pipeline">
-            <button type="button" className={pipeline === "modular" ? "on" : ""} aria-pressed={pipeline === "modular"} onClick={() => onPipeline("modular")}>Modular STT→LLM→TTS</button>
-            <button type="button" className={pipeline === "realtime" ? "on" : ""} aria-pressed={pipeline === "realtime"} onClick={() => onPipeline("realtime")}>OpenAI Realtime</button>
+            <button type="button" disabled={running} className={pipeline === "modular" ? "on" : ""} aria-pressed={pipeline === "modular"} title="Modular STT → LLM → TTS" onClick={() => onPipeline("modular")}>Modular<span className="pipeline-stages"> STT → LLM → TTS</span></button>
+            <button type="button" disabled={running} className={pipeline === "realtime" ? "on" : ""} aria-pressed={pipeline === "realtime"} onClick={() => onPipeline("realtime")}>OpenAI Realtime</button>
           </div>
         </div>
         <div className="seg-group">
           <span>Audio route</span>
           <div className="seg" role="group" aria-label="Isolation route">
-            <button type="button" className={route === "krisp_split_path" ? "on" : ""} aria-pressed={route === "krisp_split_path"} onClick={() => onRoute("krisp_split_path")}>Krisp Split Path</button>
-            <button type="button" className={route === "krisp_isolation" ? "on" : ""} aria-pressed={route === "krisp_isolation"} onClick={() => onRoute("krisp_isolation")}>Krisp Isolation</button>
-            <button type="button" className={route === "raw" ? "on" : ""} aria-pressed={route === "raw"} onClick={() => onRoute("raw")}>Raw Mic</button>
+            <button type="button" disabled={running} className={route === "krisp_split_path" ? "on" : ""} aria-pressed={route === "krisp_split_path"} onClick={() => onRoute("krisp_split_path")}>Krisp Split Path</button>
+            <button type="button" disabled={running} className={route === "krisp_isolation" ? "on" : ""} aria-pressed={route === "krisp_isolation"} onClick={() => onRoute("krisp_isolation")}>Krisp Isolation</button>
+            <button type="button" disabled={running} className={route === "raw" ? "on" : ""} aria-pressed={route === "raw"} onClick={() => onRoute("raw")}>Raw Mic</button>
           </div>
         </div>
         <div className="seg-group">
           <span>Input mode</span>
           <div className="seg" role="group" aria-label="Call mode">
-            <button type="button" className={mode === "demo" ? "on" : ""} aria-pressed={mode === "demo"} onClick={() => setMode("demo")}>$0 Demo</button>
-            <button type="button" className={mode === "live" ? "on" : ""} aria-pressed={mode === "live"} onClick={() => setMode("live")}>Live Mic</button>
+            <button type="button" disabled={running} className={mode === "demo" ? "on" : ""} aria-pressed={mode === "demo"} onClick={() => setMode("demo")}>$0 Demo</button>
+            <button type="button" disabled={running} className={mode === "live" ? "on" : ""} aria-pressed={mode === "live"} onClick={() => setMode("live")}>Live Mic</button>
           </div>
         </div>
       </Widget>
 
       <Widget
-        className="span-5 row-stage"
+        className="voice-session"
+        icon={<AudioLines size={18} />}
         title="Voice Session"
-        actions={<span className="state-badge" role="status" aria-live="polite">{labelState(state)}</span>}
+        actions={<span className={`tag state-badge state-${state}`} role="status" aria-live="polite">{labelState(state)}</span>}
       >
         <div className="stage-body">
-          <div className={running ? "orb-wrap live" : "orb-wrap"} aria-hidden="true">
-            <div className="orb">
-              <Sparkles size={26} />
-              <div className="wave">{Array.from({ length: 9 }, (_, index) => <i key={index} style={{ animationDelay: `${index * 0.08}s` }} />)}</div>
-            </div>
+          <div className={running ? "visualizer live" : "visualizer"} aria-hidden="true">
+            {wave}
+            <span className="orb">{muted ? <MicOff size={30} /> : <Mic size={30} />}</span>
+            {wave}
           </div>
           <p className="timer mono" aria-label="Call timer">{formatTime(seconds)}</p>
-          <div className="hero-actions">
+          <div className="call-actions">
             {mode === "demo" ? (
               <button type="button" className="primary" disabled={running} onClick={() => void runDemo()}>
                 <Phone size={16} /> Run $0 Demo Call
@@ -101,111 +110,94 @@ export function Studio({
                 <Phone size={16} /> Start Live Call
               </button>
             )}
-            <button type="button" className="ghost" onClick={toggleMute} aria-pressed={muted} disabled={!running && !live}>
-              {muted ? <MicOff size={16} /> : <Mic size={16} />} {muted ? "Unmute" : "Mute"}
+            <button type="button" className="ghost" aria-label={muted ? "Unmute" : "Mute"} title={muted ? "Unmute" : "Mute"} onClick={toggleMute} aria-pressed={muted} disabled={!live}>
+              {muted ? <MicOff size={16} /> : <Mic size={16} />} <span>{muted ? "Unmute" : "Mute"}</span>
             </button>
-            <button type="button" className="ghost danger" onClick={() => void endCall()} disabled={!live && !running}>
-              <PhoneOff size={16} /> End
+            <button type="button" className="ghost danger" aria-label="End" title="End call" onClick={() => void endCall()} disabled={!running || state === "extracting"}>
+              <PhoneOff size={16} /> <span>End</span>
             </button>
           </div>
           {guidance || (mode === "live" && liveReason) ? <p className="guidance">{guidance || liveReason}</p> : null}
         </div>
-        <div className="chip-row" aria-label="Guided demo scenarios">
-          {SCENARIOS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={scenario === item.id ? "chip on" : "chip"}
-              aria-pressed={scenario === item.id}
-              disabled={running}
-              onClick={() => void runDemo(item.id)}
-            >
-              {item.title}
-            </button>
-          ))}
-        </div>
+        {mode === "demo" && (
+          <div className="chip-row" role="group" aria-label="Guided demo scenarios">
+            {SCENARIOS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={scenario === item.id ? "chip on" : "chip"}
+                aria-pressed={scenario === item.id}
+                disabled={running}
+                onClick={() => void runDemo(item.id)}
+              >
+                <Play size={12} /> {item.title}
+              </button>
+            ))}
+          </div>
+        )}
       </Widget>
 
       <Widget
-        className="span-7 row-stage"
+        className="live-transcript"
+        icon={<MessagesSquare size={18} />}
         title="Live Transcript"
-        actions={<><span className="tag tag-info">{counters.turns} turns</span><span className="tag tag-ok">{routeLabel}</span></>}
+        actions={<>
+          <span className="tag">{counters.turns} {counters.turns === 1 ? "turn" : "turns"}</span>
+          <span className="tag tag-info route">{labelRoute(route)}</span>
+        </>}
         bodyClassName="scroll-body"
       >
         <Transcript turns={turns} receivedAt={receivedAt} />
       </Widget>
 
-      <Widget className="span-4" title="Sentiment & CSAT" bodyClassName="center-body">
-        <div className="intel-top">
-          <div className="csat" style={{ ["--p" as string]: String(((report?.csat_score ?? 0) / 5) * 100) }} aria-label="CSAT score">
-            <span className="num">{report ? `${report.csat_score}/5` : "—"}</span>
-          </div>
-          <div>
-            {report ? <em className="tag tag-info">{report.sentiment}</em> : <p className="muted">No score yet</p>}
-            <p>{report?.product_area ?? "Product area"}</p>
-            <p className="muted">{report ? (report.follow_up_permitted ? "Follow-up allowed" : "No follow-up") : "Follow-up unknown"}</p>
-          </div>
+      <Widget className="sentiment" title="Sentiment & CSAT" icon={<Smile size={18} />}>
+        <div className="csat" style={{ background: `conic-gradient(var(--blue) ${(report?.csat_score ?? 0) * 20}%, var(--divider) 0)` }} aria-label="CSAT score">
+          <span>{report ? `${report.csat_score}/5` : "—"}</span>
         </div>
+        <dl className="score-details">
+          <div><dt>Sentiment</dt><dd>{report?.sentiment ?? "—"}</dd></div>
+          <div><dt>Product area</dt><dd>{report?.product_area ?? "—"}</dd></div>
+          <div><dt>Follow-up</dt><dd>{report ? (report.follow_up_permitted ? "Allowed" : "Not requested") : "—"}</dd></div>
+        </dl>
       </Widget>
 
       <Widget
-        className="span-4"
+        className="notes"
         title="Structured notes"
-        actions={
-          <button
-            type="button"
-            className="ghost"
-            disabled={!report}
-            onClick={() => {
-              if (!report) return;
-              void copyText(notesMarkdown(report)).then(() => notify("Markdown copied"));
-            }}
-          >
-            <Copy size={14} /> Copy Markdown
-          </button>
-        }
+        icon={<FileText size={18} />}
+        actions={<CopyReportButton report={report} notify={notify} label="Copy" />}
       >
-        <p>{report?.summary ?? "The executive summary appears after the call is saved."}</p>
         {report ? (
-          <>
+          <div className="prose">
+            <p>{report.summary}</p>
             <h3>Pain points</h3>
             <ul>{report.pain_points.slice(0, 2).map((item) => <li key={item}>{item}</li>)}</ul>
             <h3>Follow-up actions</h3>
             <ul>{report.action_items.slice(0, 2).map((item) => <li key={item}>{item}</li>)}</ul>
-          </>
-        ) : null}
+          </div>
+        ) : (
+          <div className="empty-copy">
+            <FileText size={24} />
+            <p>Your summary and follow-up actions will appear after the call.</p>
+          </div>
+        )}
       </Widget>
 
-      <Widget className="span-4" title="Krisp audio telemetry">
-        <dl className="metrics tiles">
-          <div><dt>Leaked words</dt><dd className="num">{counters.leaked}</dd></div>
-          <div><dt>False barge-ins</dt><dd className="num">{counters.bargeIns}</dd></div>
-          <div><dt>Clipped words</dt><dd className="num">{counters.clipped}</dd></div>
-          <div><dt>{latencyLabel(counters.latencyBasis)}</dt><dd className="num latency">{counters.latency.toFixed(1)} ms</dd></div>
-        </dl>
+      <Widget className="telemetry" title="Krisp audio telemetry" icon={<Activity size={18} />}>
+        <AudioMetrics {...counters} />
       </Widget>
     </div>
   );
 }
 
-function latencyLabel(basis: string): string {
-  if (basis === "modeled") return "Modeled latency";
-  if (basis === "measured") return "Measured latency";
-  return "Isolation latency";
-}
-
 function labelState(state: CallState): string {
-  if (state === "connecting" || state === "listening") return "Listening";
-  if (state === "speaking" || state === "extracting") return "Active";
+  if (state === "connecting") return "Connecting";
+  if (state === "listening") return "Listening";
+  if (state === "speaking") return "Active";
+  if (state === "extracting") return "Saving";
   if (state === "saved") return "Saved";
   if (state === "error") return "Needs attention";
   return "Idle";
-}
-
-function notesMarkdown(report: FeedbackRecord): string {
-  const pains = report.pain_points.map((item) => `- ${item}`).join("\n");
-  const actions = report.action_items.map((item) => `- ${item}`).join("\n");
-  return `# ${report.product_area}\n\n${report.summary}\n\n## Pain points\n${pains}\n\n## Follow-up actions\n${actions}\n`;
 }
 
 function formatTime(total: number): string {

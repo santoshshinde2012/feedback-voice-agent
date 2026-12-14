@@ -15,6 +15,11 @@ class SecurityHeaders:
         async def send_with(message: dict[str, Any]) -> None:
             if message["type"] == "http.response.start":
                 headers = list(message.get("headers", []))
+                if scope["path"].startswith("/api/"):
+                    # Transcripts, events and downloads may contain personal information.
+                    headers.append((b"cache-control", b"no-store"))
+                elif not scope["path"].startswith("/assets/"):
+                    headers.append((b"cache-control", b"no-cache"))
                 headers.extend(
                     (
                         (b"x-content-type-options", b"nosniff"),

@@ -1,6 +1,7 @@
 """Health, public config, and the static studio."""
 
 import logging
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -8,7 +9,6 @@ from fastapi import APIRouter, FastAPI
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from feedback_agent.application.runtime import StudioServices
 from feedback_agent.domain.catalog import (
     BUDGET_ROWS,
     PIPELINE_COMPARISON,
@@ -22,7 +22,9 @@ logger = logging.getLogger(__name__)
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
-def system_router(services: StudioServices) -> APIRouter:
+def system_router(
+    snapshot: StudioSnapshot, check_ready: Callable[[], Awaitable[bool]]
+) -> APIRouter:
     router = APIRouter()
 
     @router.get("/api/health")
@@ -32,7 +34,7 @@ def system_router(services: StudioServices) -> APIRouter:
     @router.get("/api/ready")
     async def ready() -> Response:
         try:
-            ok = await services.ready()
+            ok = await check_ready()
         except Exception:
             logger.error("readiness check failed")
             ok = False
@@ -42,7 +44,7 @@ def system_router(services: StudioServices) -> APIRouter:
 
     @router.get("/api/config")
     async def config() -> dict[str, Any]:
-        return studio_payload(services.config, sqlite_ready=await services.ready())
+        return studio_payload(snapshot, sqlite_ready=await check_ready())
 
     @router.get("/favicon.ico", include_in_schema=False, response_model=None)
     async def favicon() -> Response:
@@ -64,10 +66,7 @@ def studio_payload(cfg: StudioSnapshot, *, sqlite_ready: bool) -> dict[str, Any]
         "routes": list(ROUTE_COMPARISON),
         "pipelines": list(PIPELINE_COMPARISON),
         "budget": list(BUDGET_ROWS),
-        "plans": {
-            VoicePipelineMode.MODULAR.value: list(pipeline_stages(VoicePipelineMode.MODULAR)),
-            VoicePipelineMode.REALTIME.value: list(pipeline_stages(VoicePipelineMode.REALTIME)),
-        },
+        "plans": {mode.value: list(pipeline_stages(mode)) for mode in VoicePipelineMode},
         "audio_stored": False,
         "webrtc_ready": True,
         "sqlite_ready": sqlite_ready,

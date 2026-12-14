@@ -4,11 +4,14 @@ import asyncio
 import json
 import sqlite3
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
+from threading import Lock
 
+from feedback_agent.domain.enums import Sentiment, SessionSource
+from feedback_agent.domain.errors import StorageUnavailable
 from feedback_agent.domain.models import FeedbackFilter, FeedbackRecord, FeedbackStats
-from feedback_agent.domain.search import record_matches, summarize
+from feedback_agent.domain.search import record_matches, summarize_totals
 
 # Keys that would mean audio is about to be written. Checked on keys, not on text,
 # so a caller who says "audio" or a product area named "audio" still saves.
@@ -30,6 +33,8 @@ def has_audio_key(value: object) -> bool:
 class SqliteFeedbackRepository:
     def __init__(self, path: Path) -> None:
         self._path = path
+        self._setup_lock = Lock()
+        self._initialized = False
 
     async def save(self, record: FeedbackRecord) -> None:
         payload = record.model_dump_json()
@@ -50,7 +55,7 @@ class SqliteFeedbackRepository:
     async def ping(self) -> bool:
         try:
             return await asyncio.to_thread(self._ping_sync)
-        except (OSError, sqlite3.Error):
+        except StorageUnavailable:
             return False
 
     async def close(self) -> None:
@@ -59,19 +64,35 @@ class SqliteFeedbackRepository:
     @contextmanager
     def _session(self) -> Iterator[sqlite3.Connection]:
         """Commit on success, roll back on error, and always close the handle."""
-        connection = self._connect()
         try:
+            with self._transaction() as connection:
+                yield connection
+        except (OSError, sqlite3.Error) as exc:
+            raise StorageUnavailable("SQLite operation failed.") from exc
+
+    @contextmanager
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
+        with closing(self._connect()) as connection:
+            connection.row_factory = sqlite3.Row
+            # Concurrent worker threads can race the initial switch to WAL.
+            with self._setup_lock:
+                if (
+                    not self._initialized
+                    or not connection.execute("PRAGMA schema_version").fetchone()[0]
+                ):
+                    self._initialize(connection)
+                    self._initialized = True
+            connection.execute("PRAGMA synchronous=NORMAL")
             with connection:
                 yield connection
-        finally:
-            connection.close()
 
     def _connect(self) -> sqlite3.Connection:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(self._path)
-        connection.row_factory = sqlite3.Row
+        return sqlite3.connect(self._path)
+
+    @staticmethod
+    def _initialize(connection: sqlite3.Connection) -> None:
         connection.execute("PRAGMA journal_mode=WAL")
-        connection.execute("PRAGMA synchronous=NORMAL")
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS feedback (
@@ -96,7 +117,6 @@ class SqliteFeedbackRepository:
             "CREATE INDEX IF NOT EXISTS idx_feedback_sentiment "
             "ON feedback(sentiment, created_at DESC)"
         )
-        return connection
 
     def _save_sync(self, record: FeedbackRecord, payload: str) -> None:
         if has_audio_key(json.loads(payload)):
@@ -141,7 +161,7 @@ class SqliteFeedbackRepository:
 
     def _search_sync(self, query: FeedbackFilter) -> list[FeedbackRecord]:
         clauses = ["1 = 1"]
-        params: list[str] = []
+        params: list[str | int] = []
         if query.route is not None:
             clauses.append("route_mode = ?")
             params.append(query.route.value)
@@ -156,24 +176,53 @@ class SqliteFeedbackRepository:
             + " AND ".join(clauses)
             + " ORDER BY created_at DESC"
         )
-        with self._session() as connection:
-            rows = connection.execute(sql, params).fetchall()
+        # Python's Unicode matching applies to selected text fields only. Limit keyword
+        # searches after matching so recent non-matches never hide an older hit.
+        if not query.keyword.strip():
+            sql += " LIMIT ?"
+            params.append(query.limit)
         matched: list[FeedbackRecord] = []
-        for row in rows:
-            record = FeedbackRecord.model_validate_json(str(row["payload"]))
-            if record_matches(record, query):
-                matched.append(record)
-        return matched[: query.limit]
+        with self._session() as connection:
+            for row in connection.execute(sql, params):
+                record = FeedbackRecord.model_validate_json(row["payload"])
+                if record_matches(record, query):
+                    matched.append(record)
+                    if len(matched) == query.limit:
+                        break
+        return matched
 
     def _stats_sync(self) -> FeedbackStats:
         with self._session() as connection:
-            rows = connection.execute("SELECT payload FROM feedback").fetchall()
-        records = [FeedbackRecord.model_validate_json(str(row["payload"])) for row in rows]
-        return summarize(records)
+            row = connection.execute(
+                """
+                SELECT COUNT(*) AS total,
+                       COALESCE(SUM(csat_score), 0) AS score_total,
+                       COUNT(CASE WHEN sentiment = ? THEN 1 END) AS positive,
+                       COALESCE(SUM(CASE WHEN source = ? THEN
+                           json_extract(payload, '$.telemetry.frames_suppressed')
+                       END), 0) AS prevented
+                FROM feedback
+                """,
+                (Sentiment.POSITIVE.value, SessionSource.DEMO.value),
+            ).fetchone()
+        return summarize_totals(
+            total=row["total"],
+            score_total=row["score_total"],
+            positive=row["positive"],
+            prevented=row["prevented"],
+        )
 
     def _ping_sync(self) -> bool:
         with self._session() as connection:
-            connection.execute("SELECT 1")
+            # Check the write path and required columns without inserting a probe row.
+            connection.execute(
+                """
+                INSERT INTO feedback (session_id, created_at, csat_score, sentiment,
+                                      route_mode, pipeline_mode, source, payload)
+                SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL WHERE 0
+                """
+            )
+            connection.rollback()
         return True
 
     def _checkpoint(self) -> None:

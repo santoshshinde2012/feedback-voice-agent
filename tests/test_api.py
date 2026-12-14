@@ -1,5 +1,7 @@
 """HTTP integration: health, config, demo, reports, export, and local-only controls."""
 
+import csv
+import io
 import json
 
 import pytest
@@ -56,10 +58,22 @@ async def test_demo_lifecycle_and_exports(api_client: AsyncClient, route: str) -
     assert exported.json()["session_id"] == session_id
 
 
-async def test_streaming_demo_emits_turns(api_client: AsyncClient) -> None:
+@pytest.mark.parametrize("route", ["raw", "krisp_isolation", "krisp_split_path"])
+@pytest.mark.parametrize("pipeline", ["modular", "realtime"])
+@pytest.mark.parametrize(
+    ("scenario", "area", "score"),
+    [
+        ("noisy_cafe", "login", 4),
+        ("open_office", "reporting", 4),
+        ("quiet_checkout", "checkout", 5),
+    ],
+)
+async def test_streaming_demo_matches_report_and_exports(
+    api_client: AsyncClient, route: str, pipeline: str, scenario: str, area: str, score: int
+) -> None:
     started = await api_client.post(
         "/api/demo/sessions",
-        json={"route": "krisp_split_path", "pipeline": "realtime", "pace_ms": 0, "wait": False},
+        json={"route": route, "pipeline": pipeline, "scenario_id": scenario, "pace_ms": 0},
     )
     assert started.status_code == 200
     session_id = started.json()["session_id"]
@@ -77,6 +91,29 @@ async def test_streaming_demo_emits_turns(api_client: AsyncClient) -> None:
     assert kinds[-1] == "done"
     saved = await api_client.get(f"/api/feedback/{session_id}")
     assert saved.status_code == 200
+    snapshots = [item["payload"] for item in chunks if item["kind"] == "telemetry"]
+    report = saved.json()
+    assert report["product_area"] == area
+    assert report["csat_score"] == score
+    assert report["route_mode"] == route
+    assert report["pipeline_mode"] == pipeline
+    assert report["transcript"] == [
+        event["payload"]["turn"] for event in chunks if event["kind"] == "turn"
+    ]
+    assert snapshots[-1]["frames_suppressed"] == int(
+        route != "raw" and scenario != "quiet_checkout"
+    )
+    assert snapshots[-1] == report["telemetry"]
+
+    exported = await api_client.get(f"/api/feedback/{session_id}/export.json")
+    assert exported.json() == report
+    markdown = await api_client.get(f"/api/feedback/{session_id}/export.md")
+    assert report["summary"] in markdown.text
+    filters = {"route": route, "pipeline": pipeline, "q": area}
+    found = await api_client.get("/api/feedback", params=filters)
+    assert found.json()["sessions"] == [report]
+    rows = await api_client.get("/api/sessions/export.csv", params=filters)
+    assert [row["session_id"] for row in csv.DictReader(io.StringIO(rows.text))] == [session_id]
 
 
 async def test_live_without_keys_is_refused(api_client: AsyncClient) -> None:

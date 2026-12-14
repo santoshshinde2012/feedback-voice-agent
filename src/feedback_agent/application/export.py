@@ -82,7 +82,7 @@ def render_markdown(record: FeedbackRecord) -> str:
 
 def render_csv(records: Sequence[FeedbackRecord]) -> str:
     buffer = io.StringIO()
-    writer = csv.writer(buffer, lineterminator="\n")
+    writer = csv.writer(buffer, lineterminator="\r\n")
     writer.writerow(
         [
             "session_id",
@@ -142,7 +142,8 @@ def _latency_label(basis: str) -> str:
 
 def _cell(value: object) -> str:
     text = str(value)
-    if text.startswith(("=", "+", "-", "@")):
+    # Some spreadsheet readers trim whitespace and BOMs before interpreting cells.
+    if text.lstrip(" \t\r\n\v\f\ufeff").startswith(("=", "+", "-", "@", "＝", "＋", "－", "＠")):
         return "'" + text
     return text
 

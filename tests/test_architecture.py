@@ -1,105 +1,80 @@
-"""Dependency direction: domain and application stay inward."""
+"""Check the direction of dependencies across every package boundary."""
 
 import ast
+from importlib.util import resolve_name
 from pathlib import Path
 
 ROOT = Path("src/feedback_agent")
 
-FORBIDDEN = {
-    "feedback_agent.domain": (
-        "feedback_agent.adapters",
-        "feedback_agent.api",
-        "feedback_agent.application",
-        "feedback_agent.bootstrap",
-        "feedback_agent.ports",
-        "pipecat",
-        "fastapi",
-        "starlette",
-        "openai",
-        "sqlite3",
-        "httpx",
-        "krisp",
-    ),
-    "feedback_agent.ports": (
-        "feedback_agent.adapters",
-        "feedback_agent.api",
-        "feedback_agent.application",
-        "feedback_agent.bootstrap",
-        "pipecat",
-        "fastapi",
-        "starlette",
-        "openai",
-        "sqlite3",
-        "httpx",
-    ),
-    "feedback_agent.application": (
-        "feedback_agent.adapters",
-        "feedback_agent.api",
-        "feedback_agent.bootstrap",
-        "pipecat",
-        "fastapi",
-        "starlette",
-        "openai",
-        "sqlite3",
-        "httpx",
-        "yaml",
-    ),
-    "feedback_agent.api": (
-        "feedback_agent.adapters",
-        "feedback_agent.bootstrap",
-        "pipecat",
-        "openai",
-        "sqlite3",
-        "httpx",
-        "yaml",
-    ),
+# Each layer may import itself and these other layers. Only bootstrap wires everything.
+ALLOWED = {
+    "domain": set(),
+    "ports": {"domain"},
+    "application": {"domain", "ports"},
+    "adapters": {"domain", "ports", "application"},
+    "api": {"domain", "ports", "application", "observability"},
 }
+PROVIDERS = {
+    "aiortc",
+    "av",
+    "dotenv",
+    "httpx",
+    "krisp",
+    "openai",
+    "pipecat",
+    "sqlite3",
+    "websockets",
+    "yaml",
+}
+HTTP_FRAMEWORKS = {"fastapi", "starlette", "uvicorn"}
 
 
 def test_inward_imports() -> None:
     violations: list[str] = []
     for path in ROOT.rglob("*.py"):
-        module = _module_name(path)
-        package = module.rpartition(".")[0]
-        rules = _rules_for(module)
-        if not rules:
+        layer = path.relative_to(ROOT).parts[0]
+        if layer not in ALLOWED:
             continue
-        for imported in _imports(path, package):
-            for banned in rules:
-                if imported == banned or imported.startswith(banned + "."):
-                    violations.append(f"{module} imports {imported}")
+        package = ".".join(path.parent.relative_to(ROOT.parent).parts)
+        for name in _imports(path.read_text(encoding="utf-8"), package):
+            if not _permitted(layer, name):
+                violations.append(f"{path} imports {name}")
     assert violations == []
 
 
-def _rules_for(module: str) -> tuple[str, ...]:
-    for prefix, rules in FORBIDDEN.items():
-        if module == prefix or module.startswith(prefix + "."):
-            return rules
-    return ()
+def _permitted(layer: str, name: str) -> bool:
+    top, _, rest = name.partition(".")
+    if top == "feedback_agent":
+        target = rest.partition(".")[0]
+        return target == layer or target in ALLOWED[layer]
+    if top in PROVIDERS:
+        return layer == "adapters"
+    if top in HTTP_FRAMEWORKS:
+        return layer in {"api", "adapters"}
+    return True
 
 
-def _module_name(path: Path) -> str:
-    relative = path.relative_to(ROOT.parent)
-    parts = list(relative.with_suffix("").parts)
-    if parts[-1] == "__init__":
-        parts = parts[:-1]
-    return ".".join(parts)
-
-
-def _imports(path: Path, package: str) -> set[str]:
-    tree = ast.parse(path.read_text(encoding="utf-8"))
+def _imports(source: str, package: str) -> set[str]:
     found: set[str] = set()
-    for node in ast.walk(tree):
+    for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
-            for alias in node.names:
-                found.add(alias.name)
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            found.add(node.module)
-        elif isinstance(node, ast.ImportFrom) and node.level > 0:
-            parts = package.split(".")
-            base = parts[: len(parts) - (node.level - 1)]
-            if node.module:
-                found.add(".".join([*base, *node.module.split(".")]))
-            else:
-                found.add(".".join(base))
+            found.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = resolve_name("." * node.level + (node.module or ""), package)
+            found.update(f"{base}.{alias.name}" for alias in node.names)
     return found
+
+
+def test_aliases_and_relative_imports_cannot_hide_dependencies() -> None:
+    for statement in (
+        "from feedback_agent import adapters as backend",
+        "from .. import adapters",
+        "from ..adapters.storage import sqlite",
+        "import feedback_agent.adapters.storage as backend",
+        "import sqlite3 as db",
+    ):
+        names = _imports(statement, "feedback_agent.application")
+        assert any(not _permitted("application", name) for name in names), statement
+    assert _imports("from . import audio", "feedback_agent.domain") == {
+        "feedback_agent.domain.audio"
+    }

@@ -23,6 +23,13 @@ _AREAS = (
     ("accounts", ("balance", "card")),
 )
 _SCORE_TOKEN = r"1|2|3|4|5|one|two|three|four|five"
+_REQUEST_CONTACT = re.compile(
+    r"\b(?:please|you (?:can|may)|feel free to)\s+"
+    r"(?:follow[ -]up|(?:e-?mail|contact|call) me|send me an e-?mail)\b"
+)
+_DECLINE_CONTACT = re.compile(
+    r"(?:\b(?:no|not|never)|n['’]t)\b[^.!?]*\b(?:follow[ -]up|e-?mail|contact|call)\b"
+)
 
 
 class RuleBasedFeedbackExtractor:
@@ -42,12 +49,13 @@ class RuleBasedFeedbackExtractor:
         highlights = _sentences_with(text, _PRAISE)
         pains = _sentences_with(text, _PAIN)
         sentiment = _sentiment(highlights, pains)
-        follow_up = "follow up" in lowered or "email" in lowered
+        # A mention of email (for example, a login issue) gives no permission.
+        follow_up = bool(_REQUEST_CONTACT.search(lowered)) and not _DECLINE_CONTACT.search(lowered)
         actions: list[str] = []
         if pains:
             actions.append(f"Reproduce the {area} failure and ship a fix.")
         if follow_up:
-            actions.append("Email the caller with the follow-up they allowed.")
+            actions.append("Follow up with the caller as requested.")
         if not actions:
             actions.append("File the note with the product team. No follow-up was requested.")
         summary = _summary(area, sentiment, score, pains, highlights)

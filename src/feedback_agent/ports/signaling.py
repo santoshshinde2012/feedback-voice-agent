@@ -3,7 +3,7 @@
 from collections.abc import Callable, Coroutine
 from typing import Any, Protocol
 
-StartCall = Callable[..., Coroutine[Any, Any, None]]
+StartCall = Callable[[object, object], Coroutine[Any, Any, None]]
 
 
 class SignalingPort(Protocol):

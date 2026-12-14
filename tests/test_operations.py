@@ -94,3 +94,40 @@ def test_json_log_format_redacts_secrets(monkeypatch: pytest.MonkeyPatch) -> Non
     assert "[redacted]" in line
     monkeypatch.delenv("LOG_FORMAT", raising=False)
     configure_logging()
+
+
+async def test_every_control_route_rejects_foreign_origins(api_client: AsyncClient) -> None:
+    paths = (await api_client.get("/openapi.json")).json()["paths"]
+    public = {"/api/health", "/api/ready", "/api/config"}
+    for route, methods in paths.items():
+        if not route.startswith("/api/") or route in public:
+            continue
+        for method in methods:
+            response = await api_client.request(
+                method,
+                route.replace("{session_id}", "some-id"),
+                headers={"origin": "https://unrelated.example"},
+                json={"route": "raw", "pipeline": "modular"},
+            )
+            assert response.status_code == 403, (method, route)
+            assert response.json()["code"] == "local_only"
+
+
+async def test_access_log_retains_request_id(
+    api_client: AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    configure_logging()
+    with caplog.at_level(logging.INFO, logger="feedback_agent.api.app"):
+        response = await api_client.get("/api/health", headers={"x-request-id": "request_123"})
+    assert response.headers["x-request-id"] == "request_123"
+    records = [record for record in caplog.records if record.name == "feedback_agent.api.app"]
+    assert len(records) == 1
+    assert getattr(records[0], "request_id", None) == "request_123"
+
+
+@pytest.mark.parametrize("template", ["Authorization: Bearer %s", "api-key %s"])
+def test_credentials_split_across_log_arguments_are_redacted(template: str) -> None:
+    record = logging.LogRecord("test", logging.INFO, __file__, 1, template, ("private",), None)
+    RedactSecrets().filter(record)
+    assert "private" not in record.getMessage()
+    assert "[redacted]" in record.getMessage()

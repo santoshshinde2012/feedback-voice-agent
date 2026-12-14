@@ -28,6 +28,10 @@ class MemoryEventBus:
         for queue in queues:
             queue.put_nowait(event)
 
+    def has_session(self, session_id: str) -> bool:
+        with self._lock:
+            return session_id in self._history
+
     def subscribe(self, session_id: str) -> asyncio.Queue[SessionEvent]:
         queue: asyncio.Queue[SessionEvent] = asyncio.Queue()
         with self._lock:

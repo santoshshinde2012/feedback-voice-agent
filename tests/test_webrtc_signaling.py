@@ -2,17 +2,17 @@
 
 import asyncio
 
-from aiortc import RTCPeerConnection
+from aiortc import RTCConfiguration, RTCPeerConnection
 
 from feedback_agent.adapters.pipecat_runtime.signaling import WebRTCSignaling
 
 
 async def test_offer_returns_an_answer_and_closes() -> None:
-    caller = RTCPeerConnection()
+    caller = RTCPeerConnection(RTCConfiguration(iceServers=[]))
     caller.addTransceiver("audio", direction="sendrecv")
     offer = await caller.createOffer()
     await caller.setLocalDescription(offer)
-    signaling = WebRTCSignaling()
+    signaling = WebRTCSignaling(ice_server_urls=())
     seen: list[str] = []
 
     async def start(connection: object, data: object) -> None:

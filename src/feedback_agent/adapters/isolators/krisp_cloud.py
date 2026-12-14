@@ -12,7 +12,8 @@ happens on a timer.
 import asyncio
 import json
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import Protocol, cast
 
 import httpx
@@ -184,23 +185,30 @@ class HttpxKrispCloudTransport:
         """Open a socket only when none is open or the audio format changed."""
         return self._socket is None or self._token is None or self._hello != hello
 
-    async def _open(self, session_token: str, hello: dict[str, object]) -> None:
-        await self._drop()
+    @asynccontextmanager
+    async def _guard_socket(self) -> AsyncIterator[None]:
+        """Discard an incomplete handshake or a stream with replies still in flight."""
         try:
-            socket = await self._connect(session_token)
-            await socket.send(json.dumps(hello))
-            ready = await asyncio.wait_for(socket.recv(), timeout=15)
-        except IsolatorUnavailable:
+            yield
+        except (asyncio.CancelledError, IsolatorUnavailable):
+            await self._drop()
             raise
         except Exception as exc:
+            await self._drop()
             raise IsolatorUnavailable("Krisp Cloud voice isolation failed") from exc
-        if isinstance(ready, bytes) or '"ready"' not in str(ready):
-            await _close_quietly(socket)
-            raise IsolatorUnavailable("Krisp Cloud did not accept the session")
-        self._socket = socket
-        self._token = session_token
-        self._hello = dict(hello)
-        self._minted_at = self._clock()
+
+    async def _open(self, session_token: str, hello: dict[str, object]) -> None:
+        await self._drop()
+        async with self._guard_socket():
+            socket = await self._connect(session_token)
+            self._socket = socket
+            self._minted_at = self._clock()
+            await socket.send(json.dumps(hello))
+            ready = await asyncio.wait_for(socket.recv(), timeout=15)
+            if isinstance(ready, bytes) or '"ready"' not in ready:
+                raise IsolatorUnavailable("Krisp Cloud did not accept the session")
+            self._token = session_token
+            self._hello = dict(hello)
 
     async def _pipeline(self, frames: list[bytes]) -> list[bytes]:
         socket = self._socket
@@ -220,15 +228,11 @@ class HttpxKrispCloudTransport:
                 cleaned.append(item)
             return cleaned
 
-        try:
-            _, cleaned = await asyncio.gather(send_all(), recv_all())
-        except IsolatorUnavailable:
-            await self._drop()
-            raise
-        except Exception as exc:
-            await self._drop()
-            raise IsolatorUnavailable("Krisp Cloud voice isolation failed") from exc
-        return cleaned
+        # A failure on either side must stop its peer before this socket is closed.
+        async with self._guard_socket(), asyncio.TaskGroup() as group:
+            group.create_task(send_all())
+            received = group.create_task(recv_all())
+        return received.result()
 
     async def _drop(self) -> None:
         socket = self._socket

@@ -1,15 +1,24 @@
 """Typed error envelopes. Bodies never include secrets or audio."""
 
-from fastapi import HTTPException, Request
+from fastapi import Request
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException
 
+from feedback_agent.domain.errors import (
+    LiveNotConfigured,
+    NotFoundError,
+    OfferRejected,
+    StorageUnavailable,
+)
 from feedback_agent.observability import redact
 
 _CODES = {
     400: "bad_request",
     403: "local_only",
     404: "not_found",
+    405: "method_not_allowed",
     409: "not_configured",
+    413: "payload_too_large",
     422: "validation_error",
     429: "rate_limited",
     500: "internal_error",
@@ -44,7 +53,23 @@ async def http_exception_handler(request: Request, exc: Exception) -> JSONRespon
         if isinstance(exc, HTTPException) and isinstance(exc.detail, str)
         else "Request failed."
     )
-    return envelope(status, detail, request_id_from(request))
+    response = envelope(status, detail, request_id_from(request))
+    if isinstance(exc, HTTPException) and exc.headers:
+        response.headers.update(exc.headers)
+    return response
+
+
+async def feedback_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    request_id = request_id_from(request)
+    if isinstance(exc, NotFoundError):
+        return envelope(404, "No feedback for that session.", request_id)
+    if isinstance(exc, StorageUnavailable):
+        return envelope(503, "The feedback database is unavailable.", request_id)
+    if isinstance(exc, LiveNotConfigured):
+        return envelope(409, f"Live call needs {exc.missing}.", request_id)
+    if isinstance(exc, OfferRejected):
+        return envelope(400, exc.detail, request_id)
+    return await unhandled_exception_handler(request, exc)
 
 
 async def validation_exception_handler(request: Request, exc: Exception) -> JSONResponse:

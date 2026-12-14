@@ -1,4 +1,4 @@
-"""Logging setup. Secret values are stripped from every record and JSON line."""
+"""Structured request logs with credential filtering for the application process."""
 
 import json
 import logging
@@ -10,9 +10,10 @@ from typing import cast
 request_id_var: ContextVar[str] = ContextVar("request_id", default="-")
 
 _SECRET = re.compile(
-    r"(sk-[A-Za-z0-9_\-]{8,}|api-key\s+\S+|Bearer\s+\S+)",
+    r"(sk-[A-Za-z0-9_\-]{8,}|(?:x-)?api[-_]key[\s:=]+\S+|Bearer\s+\S+)",
     re.IGNORECASE,
 )
+_KEYS = ("OPENAI_API_KEY", "KRISP_API_KEY", "KRISP_VIVA_API_KEY")
 
 
 class LogWithRequestId(logging.LogRecord):
@@ -20,18 +21,28 @@ class LogWithRequestId(logging.LogRecord):
 
 
 def redact(text: str) -> str:
+    for name in _KEYS:
+        secret = os.environ.get(name, "").strip()
+        if secret:
+            text = text.replace(secret, "[redacted]")
     return _SECRET.sub("[redacted]", text)
 
 
 class RedactSecrets(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
-        cast("LogWithRequestId", record).request_id = request_id_var.get()
-        if isinstance(record.msg, str):
-            record.msg = redact(record.msg)
-        if isinstance(record.args, tuple):
-            record.args = tuple(
-                redact(item) if isinstance(item, str) else item for item in record.args
-            )
+        cast("LogWithRequestId", record).request_id = redact(request_id_var.get())
+        # Format first so a pattern such as "Bearer %s" cannot consume a placeholder.
+        message = record.getMessage()
+        safe = redact(message)
+        if safe != message:
+            record.msg = safe
+            record.args = ()
+        # Exception strings may contain raw provider replies or private user text.
+        if record.exc_info and record.exc_info[0]:
+            record.msg = f"{safe} error_type={record.exc_info[0].__name__}"
+            record.args = ()
+            record.exc_info = None
+            record.exc_text = None
         return True
 
 

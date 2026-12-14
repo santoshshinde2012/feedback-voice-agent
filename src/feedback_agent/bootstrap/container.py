@@ -16,7 +16,6 @@ from feedback_agent.adapters.isolators.registry import IsolatorRegistry
 from feedback_agent.adapters.openai.chat import OpenAIChatClient
 from feedback_agent.adapters.pipecat_runtime.media_runner import PipecatLiveMediaRunner
 from feedback_agent.adapters.pipecat_runtime.signaling import WebRTCSignaling
-from feedback_agent.adapters.pipelines.openai_strategy import OpenAIVoicePipeline
 from feedback_agent.adapters.pipelines.registry import PipelineRegistry
 from feedback_agent.adapters.pipelines.scripted import ScriptedVoicePipeline
 from feedback_agent.adapters.storage.sqlite import SqliteFeedbackRepository
@@ -41,10 +40,7 @@ class Container:
     live: LiveFeedbackUseCase
     query: FeedbackQueryUseCase
     export: FeedbackExportUseCase
-    isolators: IsolatorRegistry
     signaling: WebRTCSignaling
-    rules: RuleBasedFeedbackExtractor
-    live_pipelines: PipelineRegistry
     repository: SqliteFeedbackRepository
     offers: LiveOfferService
 
@@ -59,9 +55,11 @@ class Container:
             return False
 
     async def shutdown(self) -> None:
-        self.live.drop_open()
-        await self.signaling.close()
-        await self.repository.close()
+        try:
+            await self.signaling.close()
+        finally:
+            self.live.drop_open()
+            await self.repository.close()
 
 
 def _scripted(mode: VoicePipelineMode) -> Callable[[], VoicePipelineStrategy]:
@@ -71,21 +69,7 @@ def _scripted(mode: VoicePipelineMode) -> Callable[[], VoicePipelineStrategy]:
     return factory
 
 
-def _openai_pipeline(
-    mode: VoicePipelineMode,
-    chat: OpenAIChatClient,
-) -> Callable[[], VoicePipelineStrategy]:
-    def factory() -> VoicePipelineStrategy:
-        return OpenAIVoicePipeline(mode, chat)
-
-    return factory
-
-
-def build_container(config: AppConfig) -> Container:
-    ensure_ssl_cert_file()
-    repository = SqliteFeedbackRepository(config.sqlite_path)
-    bus = MemoryEventBus()
-    rules = RuleBasedFeedbackExtractor()
+def _isolators(config: AppConfig) -> IsolatorRegistry:
     isolators = IsolatorRegistry()
     isolators.register_cleaner(KrispBackend.DETERMINISTIC, DeterministicVoiceCleaner)
     if config.krisp_cloud_configured:
@@ -97,30 +81,33 @@ def build_container(config: AppConfig) -> Container:
                 suppression_level=config.krisp_suppression_level,
             ),
         )
-    isolators.register_cleaner(
-        KrispBackend.VIVA,
-        lambda: KrispVivaVoiceCleaner(
-            model_path=config.krisp_viva_model_path,
-            api_key=config.secret(config.krisp_viva_api_key),
-        ),
-    )
+    if config.krisp_viva_configured:
+        isolators.register_cleaner(
+            KrispBackend.VIVA,
+            lambda: KrispVivaVoiceCleaner(
+                model_path=config.krisp_viva_model_path,
+                api_key=config.secret(config.krisp_viva_api_key),
+            ),
+        )
+    return isolators
 
+
+def build_container(config: AppConfig) -> Container:
+    ensure_ssl_cert_file()
+    repository = SqliteFeedbackRepository(config.sqlite_path)
+    bus = MemoryEventBus()
+    rules = RuleBasedFeedbackExtractor()
+    isolators = _isolators(config)
     demo_pipelines = PipelineRegistry()
-    for mode in (VoicePipelineMode.MODULAR, VoicePipelineMode.REALTIME):
+    for mode in VoicePipelineMode:
         demo_pipelines.register(mode, _scripted(mode))
 
-    live_pipelines = PipelineRegistry()
     live_extractor: FeedbackExtractor = rules
     if config.openai_configured:
         chat = OpenAIChatClient(
             api_key=config.secret(config.openai_api_key), model=config.llm_model
         )
         live_extractor = FallbackFeedbackExtractor(OpenAIFeedbackExtractor(chat), rules)
-        for mode in (VoicePipelineMode.MODULAR, VoicePipelineMode.REALTIME):
-            live_pipelines.register(mode, _openai_pipeline(mode, chat))
-    krisp_ready = (
-        config.krisp_backend is KrispBackend.CLOUD and config.krisp_cloud_configured
-    ) or (config.krisp_backend is KrispBackend.VIVA and config.krisp_viva_configured)
 
     demo = DemoFeedbackUseCase(
         isolators=isolators,
@@ -134,7 +121,7 @@ def build_container(config: AppConfig) -> Container:
         writer=repository,
         publisher=bus,
         openai_configured=config.openai_configured,
-        krisp_ready=krisp_ready,
+        krisp_ready=isolators.supports_live(config.krisp_backend),
     )
     query = FeedbackQueryUseCase(repository)
     export = FeedbackExportUseCase(query)
@@ -165,10 +152,7 @@ def build_container(config: AppConfig) -> Container:
         live=live,
         query=query,
         export=export,
-        isolators=isolators,
         signaling=signaling,
-        rules=rules,
-        live_pipelines=live_pipelines,
         repository=repository,
         offers=offers,
     )

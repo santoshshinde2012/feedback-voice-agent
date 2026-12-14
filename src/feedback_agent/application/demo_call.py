@@ -2,9 +2,11 @@
 
 import asyncio
 import uuid
+from contextlib import aclosing
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from feedback_agent.application.scenario import scenario_for
+from feedback_agent.application.scenario import ScenarioBeat, scenario_for
 from feedback_agent.application.turns import telemetry_from_turns, turn_from_spans
 from feedback_agent.domain.audio import frame_for_span
 from feedback_agent.domain.enums import (
@@ -16,10 +18,18 @@ from feedback_agent.domain.enums import (
     VoicePipelineMode,
 )
 from feedback_agent.domain.hearing import hear_span
-from feedback_agent.domain.models import FeedbackRecord, HeardSpan, SessionEvent, TranscriptTurn
+from feedback_agent.domain.models import (
+    CallTelemetry,
+    FeedbackRecord,
+    HeardSpan,
+    SessionEvent,
+    TranscriptTurn,
+)
+from feedback_agent.ports.audio import AudioIsolator
 from feedback_agent.ports.events import SessionEventPublisher
 from feedback_agent.ports.extraction import FeedbackExtractor
 from feedback_agent.ports.factories import IsolatorFactory, PipelineFactory
+from feedback_agent.ports.pipeline import VoicePipelineStrategy
 from feedback_agent.ports.storage import FeedbackWriter
 
 _SAMPLE_RATE = 16000
@@ -55,7 +65,6 @@ class DemoFeedbackUseCase:
         session_id = session_id or str(uuid.uuid4())
         created_at = datetime.now(UTC).isoformat()
         script = scenario_for(scenario_id)
-        isolator = self._isolators.create(route, KrispBackend.DETERMINISTIC)
         strategy = self._pipelines.create(pipeline_mode)
         await self._publish(
             session_id,
@@ -67,103 +76,91 @@ class DemoFeedbackUseCase:
                 "scenario_id": scenario_id.value,
             },
         )
-        turns: list[TranscriptTurn] = []
-        latencies: list[float] = []
-        suppressed = 0
-        for beat in script.beats:
-            if beat.role is SpeakerRole.AGENT:
-                reply = await strategy.next_reply(turns, beat.agent_line)
-                turns.append(
-                    TranscriptTurn(
-                        turn_index=len(turns),
-                        role=SpeakerRole.AGENT,
-                        text=reply,
-                        route=route,
-                        pipeline_mode=pipeline_mode,
-                    )
+        async with aclosing(self._isolators.create(route, KrispBackend.DETERMINISTIC)) as isolator:
+            await isolator.connect()
+            playback = _Playback(isolator, strategy)
+            for beat in script.beats:
+                turn = await playback.play(beat)
+                if turn is not None:
+                    await self._publish(session_id, "turn", {"turn": turn.model_dump(mode="json")})
+                await self._publish(
+                    session_id, "telemetry", playback.telemetry().model_dump(mode="json")
                 )
-                await self._emit_turn(session_id, turns[-1])
-            else:
-                heard: list[HeardSpan] = []
-                for span in beat.spans:
-                    frame = frame_for_span(
-                        sample_rate=_SAMPLE_RATE,
-                        speech=True,
-                        labels=_labels(span.background, span.short),
-                    )
-                    result = await isolator.isolate(frame)
-                    latencies.append(result.latency_ms)
-                    heard_span = hear_span(
-                        span,
-                        result,
-                        agent_holding_floor=beat.agent_holding_floor,
-                    )
-                    if (
-                        span.background
-                        and beat.agent_holding_floor
-                        and not heard_span.false_barge_in
-                    ):
-                        suppressed += 1
-                    heard.append(heard_span)
-                built = turn_from_spans(
-                    index=len(turns),
-                    role=beat.role,
-                    heard=tuple(heard),
-                    route=route,
-                    pipeline_mode=pipeline_mode,
-                )
-                if built is not None:
-                    turns.append(built)
-                    await self._emit_turn(session_id, built)
-            await self._emit_telemetry(session_id, turns, route, pipeline_mode, latencies)
-            if pace_ms > 0:
-                await asyncio.sleep(pace_ms / 1000)
-            else:
-                await asyncio.sleep(0)
-        telemetry = telemetry_from_turns(
-            turns=tuple(turns),
-            route=route,
-            pipeline_mode=pipeline_mode,
-            backend=KrispBackend.DETERMINISTIC,
-            latencies_ms=tuple(latencies),
-            frames_in=len(latencies),
-            frames_suppressed=suppressed,
-        )
+                await asyncio.sleep(max(0, pace_ms) / 1000)
+
         record = await self._extractor.extract(
             session_id=session_id,
             created_at=created_at,
-            turns=turns,
-            telemetry=telemetry,
+            turns=playback.turns,
+            telemetry=playback.telemetry(),
             source=SessionSource.DEMO,
         )
         await self._writer.save(record)
         await self._publish(session_id, "done", {"session_id": session_id, "source": "demo"})
         return record
 
-    async def _emit_turn(self, session_id: str, turn: TranscriptTurn) -> None:
-        await self._publish(session_id, "turn", {"turn": turn.model_dump(mode="json")})
-
-    async def _emit_telemetry(
-        self,
-        session_id: str,
-        turns: list[TranscriptTurn],
-        route: IsolationRoute,
-        pipeline_mode: VoicePipelineMode,
-        latencies: list[float],
-    ) -> None:
-        snapshot = telemetry_from_turns(
-            turns=tuple(turns),
-            route=route,
-            pipeline_mode=pipeline_mode,
-            backend=KrispBackend.DETERMINISTIC,
-            latencies_ms=tuple(latencies),
-            frames_in=len(latencies),
-        )
-        await self._publish(session_id, "telemetry", snapshot.model_dump(mode="json"))
-
     async def _publish(self, session_id: str, kind: str, payload: dict[str, object]) -> None:
         await self._publisher.publish(
             SessionEvent(session_id=session_id, kind=kind, payload=payload)
+        )
+
+
+@dataclass
+class _Playback:
+    """Simulate one script and count exactly what each listener heard."""
+
+    isolator: AudioIsolator
+    strategy: VoicePipelineStrategy
+    turns: list[TranscriptTurn] = field(default_factory=list)
+    latencies: list[float] = field(default_factory=list)
+    suppressed: int = 0
+
+    async def play(self, beat: ScenarioBeat) -> TranscriptTurn | None:
+        if beat.role is SpeakerRole.AGENT:
+            turn: TranscriptTurn | None = TranscriptTurn(
+                turn_index=len(self.turns),
+                role=beat.role,
+                text=await self.strategy.next_reply(self.turns, beat.agent_line),
+                route=self.isolator.route,
+                pipeline_mode=self.strategy.mode,
+            )
+        else:
+            turn = await self._listen(beat)
+        if turn is not None:
+            self.turns.append(turn)
+        return turn
+
+    async def _listen(self, beat: ScenarioBeat) -> TranscriptTurn | None:
+        heard: list[HeardSpan] = []
+        for span in beat.spans:
+            frame = frame_for_span(
+                sample_rate=_SAMPLE_RATE,
+                speech=True,
+                labels=_labels(span.background, span.short),
+            )
+            result = await self.isolator.isolate(frame)
+            self.latencies.append(result.latency_ms)
+            outcome = hear_span(span, result, agent_holding_floor=beat.agent_holding_floor)
+            if span.background and beat.agent_holding_floor and not outcome.false_barge_in:
+                self.suppressed += 1
+            heard.append(outcome)
+        return turn_from_spans(
+            index=len(self.turns),
+            role=beat.role,
+            heard=tuple(heard),
+            route=self.isolator.route,
+            pipeline_mode=self.strategy.mode,
+        )
+
+    def telemetry(self) -> CallTelemetry:
+        return telemetry_from_turns(
+            turns=tuple(self.turns),
+            route=self.isolator.route,
+            pipeline_mode=self.strategy.mode,
+            backend=self.isolator.backend,
+            latencies_ms=tuple(self.latencies),
+            frames_in=len(self.latencies),
+            frames_suppressed=self.suppressed,
         )
 
 

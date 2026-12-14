@@ -7,12 +7,13 @@ from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 
 from feedback_agent.adapters.isolators.failover import FailoverIsolator
 from feedback_agent.adapters.isolators.raw import RawPassThroughIsolator
-from feedback_agent.adapters.isolators.registry import IsolatorRegistry
 from feedback_agent.adapters.pipecat_runtime.runner import run_live_session
 from feedback_agent.application.live_call import LiveFeedbackUseCase
 from feedback_agent.domain.enums import IsolationRoute, KrispBackend, VoicePipelineMode
 from feedback_agent.domain.models import SessionEvent
+from feedback_agent.ports.audio import AudioIsolator
 from feedback_agent.ports.events import SessionEventPublisher
+from feedback_agent.ports.factories import IsolatorFactory
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +22,7 @@ class PipecatLiveMediaRunner:
     def __init__(
         self,
         *,
-        isolators: IsolatorRegistry,
+        isolators: IsolatorFactory,
         live: LiveFeedbackUseCase,
         publisher: SessionEventPublisher,
         backend: KrispBackend,
@@ -50,14 +51,12 @@ class PipecatLiveMediaRunner:
         route: IsolationRoute,
         pipeline: VoicePipelineMode,
     ) -> None:
-        primary = self._isolators.create(route, self._backend)
-        isolator = (
-            primary
-            if route is IsolationRoute.RAW
-            else FailoverIsolator(primary, RawPassThroughIsolator())
-        )
-        await isolator.connect()
+        isolator: AudioIsolator | None = None
         try:
+            isolator = self._isolators.create(route, self._backend)
+            if route is not IsolationRoute.RAW:
+                isolator = FailoverIsolator(isolator, RawPassThroughIsolator())
+            await isolator.connect()
             await run_live_session(
                 connection=cast(SmallWebRTCConnection, connection),
                 session_id=session_id,
@@ -84,7 +83,8 @@ class PipecatLiveMediaRunner:
             )
         finally:
             # The Krisp Cloud socket and the VIVA filter belong to this call only.
-            try:
-                await isolator.aclose()
-            except Exception as exc:
-                logger.warning("isolator close failed error_type=%s", type(exc).__name__)
+            if isolator is not None:
+                try:
+                    await isolator.aclose()
+                except Exception as exc:
+                    logger.warning("isolator close failed error_type=%s", type(exc).__name__)

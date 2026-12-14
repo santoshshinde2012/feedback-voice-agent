@@ -9,6 +9,10 @@ class NotFoundError(FeedbackError):
     """A session id is not in the store."""
 
 
+class StorageUnavailable(FeedbackError):
+    """The report store cannot accept operations."""
+
+
 class LiveNotConfigured(FeedbackError):
     """A live call was requested without the provider it needs."""
 
@@ -19,6 +23,10 @@ class LiveNotConfigured(FeedbackError):
 
 class IsolatorUnavailable(FeedbackError):
     """A Krisp backend was selected but cannot run."""
+
+
+class ChatUnavailable(FeedbackError):
+    """The chat provider failed or returned an unusable response."""
 
 
 class ExtractionError(FeedbackError):

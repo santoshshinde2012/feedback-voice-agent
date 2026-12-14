@@ -1,14 +1,33 @@
 """Open and close a live feedback session. The Pipecat runner is not imported here."""
 
 import uuid
+from collections import OrderedDict
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from time import monotonic
 
-from feedback_agent.domain.enums import IsolationRoute, SessionSource, VoicePipelineMode
-from feedback_agent.domain.errors import LiveNotConfigured
+from feedback_agent.domain.enums import (
+    IsolationRoute,
+    SessionSource,
+    SpeakerRole,
+    VoicePipelineMode,
+)
+from feedback_agent.domain.errors import ExtractionError, LiveNotConfigured
 from feedback_agent.domain.models import CallTelemetry, FeedbackRecord, SessionEvent, TranscriptTurn
 from feedback_agent.ports.events import SessionEventPublisher
 from feedback_agent.ports.extraction import FeedbackExtractor
 from feedback_agent.ports.storage import FeedbackWriter
+
+# An unclaimed microphone prompt must not keep a reservation indefinitely.
+_OFFER_WINDOW_SECONDS = 300
+_MAX_PENDING = 256
+
+
+@dataclass(frozen=True)
+class _Reservation:
+    expires_at: float
+    route: IsolationRoute
+    pipeline: VoicePipelineMode
 
 
 class LiveFeedbackUseCase:
@@ -26,7 +45,7 @@ class LiveFeedbackUseCase:
         self._publisher = publisher
         self._openai_configured = openai_configured
         self._krisp_ready = krisp_ready
-        self._open: dict[str, tuple[IsolationRoute, VoicePipelineMode]] = {}
+        self._pending: OrderedDict[str, _Reservation] = OrderedDict()
 
     def assert_ready(self, route: IsolationRoute) -> None:
         if not self._openai_configured:
@@ -37,7 +56,6 @@ class LiveFeedbackUseCase:
     async def open(self, route: IsolationRoute, pipeline_mode: VoicePipelineMode) -> str:
         self.assert_ready(route)
         session_id = str(uuid.uuid4())
-        self._open[session_id] = (route, pipeline_mode)
         await self._publisher.publish(
             SessionEvent(
                 session_id=session_id,
@@ -49,13 +67,29 @@ class LiveFeedbackUseCase:
                 },
             )
         )
+        self._expire_pending()
+        if len(self._pending) >= _MAX_PENDING:
+            self._pending.popitem(last=False)
+        self._pending[session_id] = _Reservation(
+            monotonic() + _OFFER_WINDOW_SECONDS, route, pipeline_mode
+        )
         return session_id
 
+    def _expire_pending(self) -> None:
+        now = monotonic()
+        while self._pending and next(iter(self._pending.values())).expires_at <= now:
+            self._pending.popitem(last=False)
+
     def peek(self, session_id: str) -> tuple[IsolationRoute, VoicePipelineMode] | None:
-        return self._open.get(session_id)
+        self._expire_pending()
+        pending = self._pending.get(session_id)
+        return (pending.route, pending.pipeline) if pending else None
+
+    def discard(self, session_id: str) -> None:
+        self._pending.pop(session_id, None)
 
     def drop_open(self) -> None:
-        self._open.clear()
+        self._pending.clear()
 
     async def finalize(
         self,
@@ -63,6 +97,9 @@ class LiveFeedbackUseCase:
         turns: tuple[TranscriptTurn, ...],
         telemetry: CallTelemetry,
     ) -> FeedbackRecord:
+        self.discard(session_id)
+        if not any(turn.role is SpeakerRole.CALLER and turn.text.strip() for turn in turns):
+            raise ExtractionError("No caller feedback was transcribed.")
         created_at = datetime.now(UTC).isoformat()
         record = await self._extractor.extract(
             session_id=session_id,
@@ -72,7 +109,6 @@ class LiveFeedbackUseCase:
             source=SessionSource.LIVE,
         )
         await self._writer.save(record)
-        self._open.pop(session_id, None)
         await self._publisher.publish(
             SessionEvent(
                 session_id=session_id,

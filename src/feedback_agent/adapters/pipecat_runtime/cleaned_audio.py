@@ -20,11 +20,22 @@ class CleanedFrameShare:
         self._ready = threading.Condition()
         self._original = bytearray()
         self._cleaned = bytearray()
+        self._closed = False
+
+    def close(self) -> None:
+        """Release both PCM buffers and wake VAD readers when the call ends."""
+        with self._ready:
+            self._closed = True
+            self._original.clear()
+            self._cleaned.clear()
+            self._ready.notify_all()
 
     def publish(self, original: bytes, cleaned: bytes) -> None:
         if not original or len(original) != len(cleaned):
             return
         with self._ready:
+            if self._closed:
+                return
             self._original.extend(original)
             self._cleaned.extend(cleaned)
             extra = len(self._original) - self._max_bytes
@@ -39,7 +50,7 @@ class CleanedFrameShare:
             return b""
         deadline = time.monotonic() + max(timeout_s, 0.0)
         with self._ready:
-            while True:
+            while not self._closed:
                 index = self._original.rfind(window)
                 if index >= 0:
                     return bytes(self._cleaned[index : index + len(window)])
@@ -47,3 +58,4 @@ class CleanedFrameShare:
                 if remaining <= 0:
                     return None
                 self._ready.wait(remaining)
+            return None

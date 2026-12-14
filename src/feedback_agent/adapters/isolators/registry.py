@@ -16,6 +16,9 @@ class IsolatorRegistry:
     def register_cleaner(self, backend: KrispBackend, factory: Callable[[], VoiceCleaner]) -> None:
         self._cleaners[backend] = factory
 
+    def supports_live(self, backend: KrispBackend) -> bool:
+        return backend is not KrispBackend.DETERMINISTIC and backend in self._cleaners
+
     def create(self, route: IsolationRoute, backend: KrispBackend) -> AudioIsolator:
         if route is IsolationRoute.RAW:
             return RawPassThroughIsolator()

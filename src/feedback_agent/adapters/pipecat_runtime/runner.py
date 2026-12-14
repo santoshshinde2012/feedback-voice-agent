@@ -66,30 +66,33 @@ async def run_live_session(
     async def _on_disconnected(_transport: object, _client: object) -> None:
         await runner.cancel()
 
-    await runner.add_workers(worker)
     try:
+        await runner.add_workers(worker)
+        # A client disconnect ends the runner normally. A failure must only emit an error.
         await runner.run()
     finally:
-        turns = _turns(observer, route, pipeline_mode)
-        latency = (
-            route_processor.latency_ms_total / route_processor.frames_in
-            if route_processor.frames_in
-            else 0.0
-        )
-        telemetry = telemetry_from_turns(
-            turns=turns,
-            route=route,
-            pipeline_mode=pipeline_mode,
-            backend=backend,
-            latencies_ms=(latency,) if route_processor.frames_in else (),
-            frames_in=route_processor.frames_in,
-            frames_suppressed=route_processor.frames_suppressed,
-            failover_to_raw=bool(getattr(isolator, "used_fallback", False))
-            or route_processor.fell_back,
-            failover_reason=str(getattr(isolator, "fallback_reason", ""))
-            or route_processor.fallback_reason,
-        )
-        await live.finalize(session_id, turns, telemetry)
+        # Even a failed worker startup must release held audio before extraction or teardown.
+        await route_processor.stop_worker()
+    turns = _turns(observer, route, pipeline_mode)
+    latency = (
+        route_processor.latency_ms_total / route_processor.frames_in
+        if route_processor.frames_in
+        else 0.0
+    )
+    telemetry = telemetry_from_turns(
+        turns=turns,
+        route=route,
+        pipeline_mode=pipeline_mode,
+        backend=backend,
+        latencies_ms=(latency,) if route_processor.frames_in else (),
+        frames_in=route_processor.frames_in,
+        frames_suppressed=route_processor.frames_suppressed,
+        failover_to_raw=bool(getattr(isolator, "used_fallback", False))
+        or route_processor.fell_back,
+        failover_reason=str(getattr(isolator, "fallback_reason", ""))
+        or route_processor.fallback_reason,
+    )
+    await live.finalize(session_id, turns, telemetry)
 
 
 def _rtvi_observer(pipeline: object) -> BaseObserver | None:

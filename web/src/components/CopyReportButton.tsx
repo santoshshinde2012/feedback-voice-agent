@@ -15,7 +15,7 @@ export function CopyReportButton({ report, notify, label }: {
   }
 
   return (
-    <button type="button" className="ghost" aria-label="Copy Markdown" title="Copy Markdown"
+    <button type="button" className="ghost" aria-label={label + " summary"} title="Copy Markdown summary"
       disabled={!report} onClick={() => void copy()}>
       <Copy size={14} /> {label}
     </button>

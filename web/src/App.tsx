@@ -1,5 +1,6 @@
-import { AudioLines, ChartNoAxesColumn, Menu, MessageSquare, Mic, Moon, PanelLeft, Plus, ShieldCheck, Sun, Waypoints, X } from "lucide-react";
+import { AudioLines, ChartNoAxesColumn, Menu, Mic, Moon, PanelLeft, Plus, RefreshCw, ShieldCheck, Sun, Waypoints, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { preferredCallMode } from "./hooks/useStudioCall";
 import { Reports } from "./components/Reports";
 import { Studio } from "./components/Studio";
 import { SystemView } from "./components/System";
@@ -13,6 +14,10 @@ const workspaces = {
   system: { title: "System & Architecture", icon: Waypoints },
 } as const;
 
+const recentDate = new Intl.DateTimeFormat(undefined, {
+  day: "numeric", month: "short", hour: "numeric", minute: "2-digit",
+});
+
 export function App() {
   const workspace = useWorkspace();
   const { theme, toggle } = useTheme();
@@ -21,14 +26,29 @@ export function App() {
   const [navOpen, setNavOpen] = useState(false);
   const menu = useRef<HTMLButtonElement>(null);
   const closeMenu = useRef<HTMLButtonElement>(null);
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState<boolean | null>(null);
+  const [inputMode, setInputMode] = useState<"demo" | "live">();
   const [toast, setToast] = useState("");
   const [sessionKey, setSessionKey] = useState(0);
-  const { config, records, stats, error, loadingReports, query, setQuery, route, setRoute, pipeline, setPipeline, reload } = workspace;
+  const { config, records, recent, stats, error, loadingReports, query, setQuery, resetQuery, route, setRoute, pipeline, setPipeline, reload } = workspace;
+  const visibleId = records.find((item) => item.session_id === selectedId)?.session_id ?? records[0]?.session_id;
 
   useEffect(() => {
-    if (!selectedId && records[0]) setSelectedId(records[0].session_id);
-  }, [records, selectedId]);
+    if (config && !inputMode) setInputMode(preferredCallMode(config, config.default_route));
+  }, [config, inputMode]);
+
+  useEffect(() => {
+    document.title = workspaces[view].title + " · Feedback Studio";
+  }, [view]);
+
+  const [compact, setCompact] = useState(() => window.matchMedia?.("(max-width: 1179px)").matches ?? false);
+  const railCollapsed = collapsed ?? compact;
+  useEffect(() => {
+    const screen = window.matchMedia?.("(max-width: 1179px)");
+    const resize = () => setCompact(screen?.matches ?? false);
+    screen?.addEventListener("change", resize);
+    return () => screen?.removeEventListener("change", resize);
+  }, []);
 
   useEffect(() => {
     if (!toast) return;
@@ -53,7 +73,9 @@ export function App() {
       if (event.key === "Escape") setNavOpen(false);
     }
     function onNavigate() {
-      setView(viewFromPath(window.location.pathname));
+      const next = viewFromPath(window.location.pathname);
+      setView(next);
+      if (next !== "studio") reload();
       setNavOpen(false);
     }
     window.addEventListener("keydown", onKey);
@@ -62,12 +84,13 @@ export function App() {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("popstate", onNavigate);
     };
-  }, []);
+  }, [reload]);
 
   function show(next: Workspace) {
     setView(next);
     setNavOpen(false);
-    window.history.pushState({}, "", next === "studio" ? "/" : `/${next}`);
+    if (next !== "studio") reload();
+    if (next !== view) window.history.pushState({}, "", next === "studio" ? "/" : `/${next}`);
     document.scrollingElement?.scrollTo(0, 0);
   }
 
@@ -77,6 +100,7 @@ export function App() {
 
   function openReport(id: string) {
     setSelectedId(id);
+    if (!records.some((item) => item.session_id === id)) resetQuery();
     show("reports");
   }
 
@@ -97,20 +121,20 @@ export function App() {
     );
   }
 
-  const readiness = config.live_ready ? "Live ready" : "Demo mode";
+  const readiness = config.live_ready ? "OpenAI key set" : "Demo mode";
   const themeLabel = theme === "dark" ? "Light theme" : "Dark theme";
-  const sidebarLabel = collapsed ? "Expand sidebar" : "Collapse sidebar";
+  const sidebarLabel = railCollapsed ? "Expand sidebar" : "Collapse sidebar";
   const count = stats?.total_calls ?? records.length;
 
   return (
-    <div className={`${navOpen ? "app nav-open" : "app"}${collapsed ? " rail-collapsed" : ""}`}>
+    <div className={`${navOpen ? "app nav-open" : "app"}${railCollapsed ? " rail-collapsed" : ""}`}>
       {navOpen && <div className="backdrop" aria-hidden="true" onClick={() => setNavOpen(false)} />}
       <aside id="navigation" className="rail" aria-label="Workspaces">
         <div className="brand-row">
           <span className="brand hide-collapsed">
-            <AudioLines size={21} aria-hidden="true" /> Feedback Voice Studio
+            <AudioLines size={21} aria-hidden="true" /> Feedback Studio
           </span>
-          <button type="button" className="icon-btn collapse" aria-label={sidebarLabel} title={sidebarLabel} onClick={() => setCollapsed(!collapsed)}>
+          <button type="button" className="icon-btn collapse" aria-label={sidebarLabel} title={sidebarLabel} onClick={() => setCollapsed(!railCollapsed)}>
             <PanelLeft size={18} />
           </button>
           <button type="button" className="icon-btn mobile" ref={closeMenu} aria-label="Close navigation" onClick={() => setNavOpen(false)}>
@@ -126,24 +150,25 @@ export function App() {
             return (
               <button type="button" key={id} title={title} aria-label={title} aria-current={view === id ? "page" : undefined} onClick={() => show(id)}>
                 <Icon size={18} /> <span className="hide-collapsed">{title}</span>
-                {id === "reports" && <span className="badge hide-collapsed">{count}</span>}
+                {id === "reports" && <span className="badge hide-collapsed" aria-hidden="true" data-count={count} />}
               </button>
             );
           })}
         </nav>
         <div className="recent hide-collapsed">
           <h2>Recent sessions</h2>
-          {records.slice(0, 6).map((record) => (
-            <button key={record.session_id} type="button" className={selectedId === record.session_id && view === "reports" ? "on" : ""} onClick={() => openReport(record.session_id)}>
-              <MessageSquare size={16} aria-hidden="true" />
+          {recent.map((record) => (
+            <button key={record.session_id} type="button" title={record.session_id}
+              aria-current={(visibleId === record.session_id && view === "reports") || undefined} onClick={() => openReport(record.session_id)}>
               <span>
                 <strong title={record.product_area}>{record.product_area}</strong>
-                <small>{record.csat_score}/5 · {record.session_id.slice(0, 8)}</small>
+                <small>{record.source === "live" ? "Live" : "Demo"} · {Number.isFinite(Date.parse(record.created_at)) ? recentDate.format(new Date(record.created_at)) : record.session_id.slice(0, 8)}</small>
               </span>
+              <span className="recent-score num">{record.csat_score}/5</span>
             </button>
           ))}
-          {records.length === 0 && !error ? (
-            <p className="muted">{loadingReports ? "Loading sessions…" : count ? "No matching sessions." : "No sessions yet."}</p>
+          {recent.length === 0 && !error ? (
+            <p className="muted">{loadingReports ? "Loading sessions…" : "No sessions yet."}</p>
           ) : null}
         </div>
         <div className="rail-foot">
@@ -159,7 +184,13 @@ export function App() {
             <Menu size={20} />
           </button>
           <h1>{workspaces[view].title}</h1>
-          {!config.audio_stored && <span className="privacy"><ShieldCheck size={16} /> Audio is never stored</span>}
+          {view !== "studio" && (
+            <button type="button" className="icon-btn" aria-label="Refresh data" title="Refresh data"
+              aria-busy={workspace.refreshing} disabled={workspace.refreshing} onClick={reload}>
+              <RefreshCw size={16} />
+            </button>
+          )}
+          {!config.audio_stored && <span className="privacy"><ShieldCheck size={16} /> No audio saved locally</span>}
           <span className={config.live_ready ? "ready tag tag-ok" : "ready tag tag-info"} role="status" aria-label="System readiness">{readiness}</span>
         </header>
         {failure}
@@ -167,14 +198,18 @@ export function App() {
           <Studio
             key={sessionKey}
             config={config}
+            initialMode={inputMode}
+            onMode={setInputMode}
             route={route}
             pipeline={pipeline}
             onRoute={setRoute}
             onPipeline={setPipeline}
             notify={notify}
+            onViewReport={openReport}
             onSaved={(record) => {
               setSelectedId(record.session_id);
-              void reload();
+              resetQuery();
+              reload();
             }}
           />
         ) : null}
@@ -184,7 +219,7 @@ export function App() {
             loading={loadingReports}
             failed={Boolean(error)}
             stats={stats}
-            selectedId={selectedId}
+            selectedId={visibleId ?? ""}
             onSelect={setSelectedId}
             onOpenStudio={() => show("studio")}
             notify={notify}

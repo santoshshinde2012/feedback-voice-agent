@@ -21,23 +21,30 @@ export function Transcript({ turns, receivedAt }: { turns: TranscriptTurn[]; rec
     );
   }
   return (
-    <ol className="bubbles" aria-label="Transcript" ref={list} onScroll={({ currentTarget }) => {
-      following.current = currentTarget.scrollHeight - currentTarget.clientHeight - currentTarget.scrollTop < 32;
-    }}>
+    <ol
+      className="bubbles"
+      aria-label="Transcript"
+      ref={list}
+      tabIndex={receivedAt ? 0 : undefined}
+      aria-live={receivedAt ? "polite" : undefined}
+      aria-relevant="additions"
+      onScroll={({ currentTarget }) => {
+        following.current = currentTarget.scrollHeight - currentTarget.clientHeight - currentTarget.scrollTop < 32;
+        currentTarget.classList.toggle("scrolled", currentTarget.scrollTop > 8);
+      }}
+    >
       {turns.map((turn) => {
         const spans = decorateTurn(turn.text, turn.leaked_background, turn.clipped_words);
-        const filtered = turn.leaked_background.length > 0 && !turn.false_barge_in && turn.route !== "raw";
         return (
           <li key={turn.turn_index} className={`bubble bubble-${turn.role}`}>
             <span className="avatar" aria-hidden="true">{initial(turn.role)}</span>
             <div>
               <header>
                 <strong>{labelRole(turn.role)}</strong>
-                <time>{receivedAt?.[turn.turn_index] ?? `Turn ${turn.turn_index + 1}`}</time>
+                <span className="turn-time">{receivedAt?.[turn.turn_index] ?? `Turn ${turn.turn_index + 1}`}</span>
                 {turn.false_barge_in ? <em className="tag tag-danger">False barge-in</em> : null}
                 {turn.clipped ? <em className="tag tag-warn">Clipped</em> : null}
-                {filtered ? <em className="tag tag-ok">Bystander filtered by Krisp</em> : null}
-                {turn.leaked_background.length > 0 && !filtered ? <em className="tag tag-warn">Bystander</em> : null}
+                {turn.leaked_background.length > 0 && turn.role !== "bystander" ? <em className="tag tag-warn">Background speech</em> : null}
               </header>
               <p>
                 {spans.map((span, index) =>

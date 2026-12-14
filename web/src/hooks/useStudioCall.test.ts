@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
-import type { StudioConfig, StudioEvent } from "../types";
+import type { RouteId, StudioConfig, StudioEvent } from "../types";
 
 const client = vi.hoisted(() => ({
   startDemo: vi.fn(),
@@ -92,8 +92,26 @@ function renderLive() {
   return { ...hook, onSaved, notify };
 }
 
+it("does not switch a demo to a metered call when Raw Mic becomes available", () => {
+  const openaiOnly = { ...config, live_ready: true, openai_configured: true };
+  const { result, rerender } = renderHook(
+    ({ route }: { route: RouteId }) =>
+      useStudioCall({ config: openaiOnly, route, pipeline: "modular", onSaved: vi.fn(), notify: vi.fn() }),
+    { initialProps: { route: "krisp_split_path" as RouteId } },
+  );
+  expect(result.current.mode).toBe("demo");
+  rerender({ route: "raw" });
+  expect(result.current.liveReason).toBe("");
+  expect(result.current.mode).toBe("demo");
+  act(() => result.current.setMode("live"));
+  rerender({ route: "krisp_split_path" });
+  expect(result.current.mode).toBe("live");
+  expect(result.current.liveReason).toMatch(/Raw Mic/);
+});
+
 it("cancels a demo stream and ignores late events when End is pressed", async () => {
-  const { result, onSaved } = renderLive();
+  const { result, onSaved, notify } = renderLive();
+  act(() => result.current.setMode("demo"));
   client.startDemo.mockResolvedValue({ sessionId: "demo-1" });
   client.streamSession.mockImplementationOnce(async (_id, onEvent) => {
     await result.current.endCall();
@@ -103,6 +121,7 @@ it("cancels a demo stream and ignores late events when End is pressed", async ()
   expect(client.streamSession.mock.calls[0][2].aborted).toBe(true);
   expect(result.current.mode).toBe("demo");
   expect(result.current.state).toBe("idle");
+  expect(notify).toHaveBeenCalledWith(expect.stringMatching(/report may still be saved/i));
   expect(client.fetchRecord).not.toHaveBeenCalled();
   expect(onSaved).not.toHaveBeenCalled();
 });
@@ -154,6 +173,75 @@ it("does not enter a live call after a denied microphone prompt", async () => {
   expect(media.disconnect).toHaveBeenCalledTimes(1);
   expect(result.current.state).toBe("error");
   expect(result.current.guidance).toMatch(/allow microphone access/i);
+  act(() => result.current.setMode("demo"));
+  expect(result.current.state).toBe("idle");
+  expect(result.current.guidance).toBe("");
+});
+
+it("excludes microphone setup and report generation from the call timer", async () => {
+  vi.useFakeTimers();
+  try {
+    const { result } = renderLive();
+    let allowMic!: () => void;
+    const connecting = new Promise<void>((resolve) => { allowMic = resolve; });
+    media.connect.mockReturnValueOnce(connecting);
+    let opening!: Promise<void>;
+    await act(async () => { opening = result.current.runLive(); });
+    act(() => vi.advanceTimersByTime(3000));
+    expect(result.current.seconds).toBe(0);
+    await act(async () => {
+      allowMic();
+      await opening;
+    });
+    act(() => vi.advanceTimersByTime(2000));
+    act(() => media.callbacks.onBotTranscript({ text: "How was the transfer?" }));
+    act(() => vi.advanceTimersByTime(1000));
+    expect(result.current.seconds).toBe(3);
+    let save!: () => void;
+    const saving = new Promise<void>((resolve) => { save = resolve; });
+    client.fetchSessionWhenSaved.mockImplementationOnce(async () => {
+      await saving;
+      return { session_id: "live-1", telemetry: { caller_turns: 1, agent_turns: 1, bystander_turns: 0 } };
+    });
+    let closing!: Promise<void>;
+    await act(async () => { closing = result.current.endCall(); });
+    expect(result.current.state).toBe("extracting");
+    act(() => vi.advanceTimersByTime(4000));
+    expect(result.current.seconds).toBe(3);
+    await act(async () => {
+      save();
+      await closing;
+    });
+    expect(result.current.seconds).toBe(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("displays finalized live turns even if the browser missed or split an utterance", async () => {
+  const { result } = renderLive();
+  const saved = {
+    session_id: "live-1",
+    source: "live",
+    telemetry: { caller_turns: 1, agent_turns: 1, bystander_turns: 0 },
+    transcript: [
+      { turn_index: 0, role: "agent", text: "How was the transfer?" },
+      { turn_index: 1, role: "caller", text: "It was smooth." },
+    ],
+  };
+  client.fetchSessionWhenSaved.mockResolvedValueOnce(saved);
+  await act(() => result.current.runLive());
+  act(() => {
+    media.callbacks.onBotTranscript({ text: "How was" });
+    media.callbacks.onBotTranscript({ text: "the transfer?" });
+  });
+  expect(result.current.receivedAt[1]).toBeTruthy();
+  await act(() => result.current.endCall());
+  act(() => result.current.setMode("demo"));
+  expect(result.current.turns).toEqual(saved.transcript);
+  expect(result.current.receivedAt[1]).toBeUndefined();
+  expect(result.current.report).toEqual(saved);
+  expect(result.current.state).toBe("saved");
 });
 
 it("does not show Saved when the live report cannot be confirmed", async () => {

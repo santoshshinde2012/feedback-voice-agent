@@ -1,5 +1,6 @@
-import { ChevronDown, Download, FileText, MessageSquare, Plus, Search, Shield, Smile, Star } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { Check, ChevronDown, Download, FileText, MessageSquare, Plus, Search, Shield, SlidersHorizontal, Smile, Star } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import type { ReportQuery } from "../hooks/useWorkspace";
 import type { FeedbackRecord, FeedbackStats } from "../types";
 import { labelRoute } from "../feedback";
 import { AudioMetrics } from "./AudioMetrics";
@@ -14,6 +15,10 @@ const emptyStats: FeedbackStats = {
   positive_sentiment_pct: 0,
   barge_ins_prevented: 0,
 };
+
+const sessionDate = new Intl.DateTimeFormat(undefined, {
+  day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit",
+});
 
 export function Reports({
   records,
@@ -35,18 +40,15 @@ export function Reports({
   onSelect: (id: string) => void;
   onOpenStudio: () => void;
   notify: (message: string) => void;
-  query: { route: string; pipeline: string; sentiment: string; q: string };
-  onQuery: (next: { route: string; pipeline: string; sentiment: string; q: string }) => void;
+  query: ReportQuery;
+  onQuery: (next: ReportQuery) => void;
 }) {
-  const [draft, setDraft] = useState(query.q);
-  const [showTranscript, setShowTranscript] = useState(false);
   const totals = stats ?? emptyStats;
-  const selected = useMemo(
-    () => records.find((record) => record.session_id === selectedId) ?? records[0],
-    [records, selectedId],
-  );
+  const selected = records.find((record) => record.session_id === selectedId) ?? records[0];
+  const groupName = useId();
+  const filtered = Boolean(query.q || query.route || query.pipeline || query.sentiment);
 
-  if (!loading && !failed && totals.total_calls === 0 && records.length === 0 && !query.q && !query.route && !query.pipeline && !query.sentiment) {
+  if (!loading && !failed && !filtered && !selected && totals.total_calls === 0) {
     return (
       <Widget className="reports-empty" bare>
         <div className="empty-copy">
@@ -61,121 +63,209 @@ export function Reports({
 
   return (
     <div className="reports-grid">
-      <div className="kpis">
-        <Kpi title="Total Sessions" value={String(totals.total_calls)} hint="Saved calls" icon={<MessageSquare size={16} />} />
+      <div className="kpis" role="group" aria-label="All saved sessions">
+        <Kpi title="Total Sessions" value={String(totals.total_calls)} hint="All saved calls" icon={<MessageSquare size={16} />} />
         <Kpi title="Average CSAT" value={totals.average_csat.toFixed(1)} hint="Mean score, 1 to 5" icon={<Star size={16} />} />
         <Kpi title="Positive Sentiment" value={`${totals.positive_sentiment_pct.toFixed(0)}%`} hint="Share of positive notes" icon={<Smile size={16} />} />
         <Kpi title="Noise Blocked" value={String(totals.barge_ins_prevented)} hint="Prevented barge-ins in demos" icon={<Shield size={16} />} />
       </div>
 
-      <Widget className="reports-toolbar" bare>
-        <form
-          className="filters"
-          onSubmit={(event) => {
-            event.preventDefault();
-            onQuery({ ...query, q: draft });
-          }}
-        >
+      <ReportFilters query={query} onQuery={onQuery} canExport={Boolean(selected) && !loading && !failed} />
+      {selected ? (
+        <>
+          <Widget className="sessions" title="Sessions" icon={<MessageSquare size={18} />}
+            actions={<span className="tag" role="status">{records.length} shown</span>}>
+            <div className="session-list" role="radiogroup" aria-label="Saved sessions">
+              {records.map((record) => (
+                <SessionRow key={record.session_id} record={record} group={groupName}
+                  checked={selected.session_id === record.session_id} onSelect={onSelect} />
+              ))}
+            </div>
+          </Widget>
+          <ReportDetail key={selected.session_id} selected={selected} notify={notify} />
+        </>
+      ) : (
+        <Widget className="reports-empty reports-message" bare>
+          <div className="empty-copy" role="status">
+            <Search size={24} />
+            <h2>{loading ? "Loading reports…" : failed ? "Reports unavailable" : "No matching sessions"}</h2>
+            {!loading && <p>{failed ? "Use Retry above to refresh your reports." : "Try a different keyword or reset the filters."}</p>}
+          </div>
+        </Widget>
+      )}
+    </div>
+  );
+}
+
+function ReportFilters({ query, onQuery, canExport }: {
+  query: ReportQuery;
+  onQuery: (next: ReportQuery) => void;
+  canExport: boolean;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const [draft, setDraft] = useState(query.q);
+  const filterId = useId();
+  const activeCount = [query.route, query.pipeline, query.sentiment].filter(Boolean).length;
+  const [expanded, setExpanded] = useState(activeCount > 0);
+  useEffect(() => setDraft(query.q), [query.q]);
+  const keyword = draft.trim();
+  const pending = keyword !== query.q;
+
+  function apply(filters: Partial<ReportQuery>) {
+    onQuery({ ...query, q: keyword, ...filters });
+  }
+
+  function reset() {
+    setDraft("");
+    setExpanded(false);
+    onQuery({ route: "", pipeline: "", sentiment: "", q: "" });
+    input.current?.focus();
+  }
+
+  return (
+    <Widget className="reports-toolbar" bare>
+      <form className="filters" role="search" aria-label="Filter reports" onSubmit={(event) => {
+        event.preventDefault();
+        apply({});
+      }}>
+        <div className="report-search">
           <label className="search">
             <Search size={16} />
-            <input maxLength={80} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Search reports" aria-label="Search feedback" />
+            <input ref={input} type="search" maxLength={80} value={draft}
+              onChange={(event) => {
+                setDraft(event.target.value);
+                if (!event.target.value && query.q) apply({ q: "" });
+              }}
+              placeholder="Search reports" aria-label="Search feedback" />
           </label>
-          <div className="filter-fields">
-            <select aria-label="Filter by sentiment" value={query.sentiment} onChange={(event) => onQuery({ ...query, sentiment: event.target.value })}>
-              <option value="">All sentiments</option>
-              <option value="positive">Positive</option>
-              <option value="mixed">Mixed</option>
-              <option value="neutral">Neutral</option>
-              <option value="negative">Negative</option>
-            </select>
-            <select aria-label="Filter by isolation route" value={query.route} onChange={(event) => onQuery({ ...query, route: event.target.value })}>
-              <option value="">All routes</option>
-              <option value="krisp_split_path">Krisp Split Path</option>
-              <option value="krisp_isolation">Krisp Isolation</option>
-              <option value="raw">Raw Mic</option>
-            </select>
-            <select aria-label="Filter by pipeline" value={query.pipeline} onChange={(event) => onQuery({ ...query, pipeline: event.target.value })}>
-              <option value="">All pipelines</option>
-              <option value="modular">Modular</option>
-              <option value="realtime">OpenAI Realtime</option>
-            </select>
-          </div>
           <button type="submit" className="primary">Search</button>
-          <button type="button" className="ghost" onClick={() => { setDraft(""); onQuery({ route: "", pipeline: "", sentiment: "", q: "" }); }}>Reset</button>
-          <a className="ghost" href={csvHref(query)} onClick={() => notify("CSV download started")}>
-            <Download size={14} /> Export CSV
-          </a>
-        </form>
-      </Widget>
-
-      <Widget className="sessions" title="Sessions" icon={<MessageSquare size={18} />} actions={<span className="tag">{records.length} shown</span>}>
-        <ul className="session-list" aria-label="Saved sessions" aria-busy={loading}>
-          {records.length === 0 && (
-            <li className="muted">{loading ? "Loading reports…" : failed ? "Reports unavailable." : "No sessions match those filters."}</li>
-          )}
-          {records.map((record) => (
-            <li key={record.session_id}>
-              <button type="button" aria-pressed={selected?.session_id === record.session_id} className={selected?.session_id === record.session_id ? "on" : ""} onClick={() => onSelect(record.session_id)}>
-                <span className="row-top">
-                  <strong>{record.product_area}</strong>
-                  <em className="tag tag-info num">{record.csat_score}/5</em>
-                </span>
-                <span className="row-meta">
-                  <em className="tag">{labelRoute(record.route_mode)}</em>
-                  <span className="mono">{record.session_id.slice(0, 8)}</span>
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      </Widget>
-
-      <Widget
-        className="report-detail"
-        title={selected ? selected.product_area : "Report"}
-        subtitle={selected ? `${selected.source === "live" ? "Live" : "Demo"} · ${labelRoute(selected.route_mode)}` : "Select a session"}
-        actions={selected ? (
-          <>
-            <span className="tag tag-info num">{selected.csat_score}/5</span>
-            <CopyReportButton report={selected} notify={notify} label="Copy MD" />
-            <a className="ghost" href={`/api/feedback/${selected.session_id}/export.md`} onClick={() => notify("Markdown download started")}>
-              <Download size={14} /> MD
+        </div>
+        <button type="button" className="ghost filter-toggle" aria-controls={filterId} aria-expanded={expanded}
+          onClick={() => setExpanded((open) => !open)}>
+          <SlidersHorizontal size={14} /> Filters{activeCount > 0 ? ` (${activeCount})` : ""}
+        </button>
+        <div className="filter-fields" id={filterId}>
+          <select aria-label="Filter by sentiment" value={query.sentiment} onChange={(event) => apply({ sentiment: event.target.value })}>
+            <option value="">All sentiments</option>
+            <option value="positive">Positive</option>
+            <option value="mixed">Mixed</option>
+            <option value="neutral">Neutral</option>
+            <option value="negative">Negative</option>
+          </select>
+          <select aria-label="Filter by isolation route" value={query.route} onChange={(event) => apply({ route: event.target.value })}>
+            <option value="">All routes</option>
+            <option value="krisp_split_path">Krisp Split Path</option>
+            <option value="krisp_isolation">Krisp Isolation</option>
+            <option value="raw">Raw Mic</option>
+          </select>
+          <select aria-label="Filter by pipeline" value={query.pipeline} onChange={(event) => apply({ pipeline: event.target.value })}>
+            <option value="">All pipelines</option>
+            <option value="modular">Modular</option>
+            <option value="realtime">OpenAI Realtime</option>
+          </select>
+        </div>
+        <div className="filter-actions">
+          <button type="button" className="ghost" onClick={reset}>Reset</button>
+          {canExport && !pending ? (
+            <a className="ghost" download href={csvHref(query)} title="Download up to 200 matching sessions">
+              <Download size={14} /> Export CSV
             </a>
-            <a className="ghost" href={`/api/feedback/${selected.session_id}/export.json`} onClick={() => notify("JSON download started")}>
-              <Download size={14} /> JSON
-            </a>
-          </>
-        ) : null}
-        bodyClassName="prose"
-      >
-        {selected ? (
-          <>
-            <h3>Executive summary</h3>
-            <p className="summary">{selected.summary}</p>
-            <div className="pair">
-              <Block title="Pain points" items={selected.pain_points} />
-              <Block title="Follow-up actions" items={selected.action_items} />
-            </div>
-            {selected.highlights.length > 0 && <Block title="Verbatim highlights" items={selected.highlights} />}
-            <div className="report-meta">
-              <span>Sentiment <strong>{selected.sentiment}</strong></span>
-              <span>Follow-up <strong>{selected.follow_up_permitted ? "Allowed" : "Not requested"}</strong></span>
-            </div>
-            <AudioMetrics
-              leaked={selected.telemetry.leaked_background_words}
-              bargeIns={selected.telemetry.false_barge_ins}
-              clipped={selected.telemetry.clipped_words}
-              latency={selected.telemetry.isolation_latency_ms}
-              latencyBasis={selected.telemetry.isolation_latency_basis}
-            />
-            <button type="button" className="disclosure" aria-expanded={showTranscript} onClick={() => setShowTranscript((open) => !open)}>
-              {showTranscript ? "Hide transcript" : "Show transcript"} <ChevronDown size={16} />
+          ) : (
+            <button className="ghost" type="button" disabled title={pending ? "Apply your search to export" : "No results to export"}>
+              <Download size={14} /> Export CSV
             </button>
-            {showTranscript ? <Transcript turns={selected.transcript} /> : null}
-          </>
-        ) : <p className="muted">Choose a session from the list.</p>}
-      </Widget>
-    </div>
+          )}
+        </div>
+      </form>
+    </Widget>
+  );
+}
+
+function SessionRow({ record, group, checked, onSelect }: {
+  record: FeedbackRecord;
+  group: string;
+  checked: boolean;
+  onSelect: (id: string) => void;
+}) {
+  const date = new Date(record.created_at);
+  const item = useRef<HTMLLabelElement>(null);
+
+  // A sidebar selection or refreshed list can place the checked row off screen.
+  // Scroll only the list so the page and the user's current focus stay in place.
+  useLayoutEffect(() => {
+    const row = item.current;
+    if (!checked || !row) return;
+    const viewport = row.offsetParent;
+    if (!viewport) return;
+    const padding = 8;
+    const top = row.offsetTop - padding;
+    const bottom = row.offsetTop + row.offsetHeight + padding;
+    if (top < viewport.scrollTop) viewport.scrollTop = top;
+    else if (bottom > viewport.scrollTop + viewport.clientHeight) viewport.scrollTop = bottom - viewport.clientHeight;
+  }, [checked]);
+
+  return (
+    <label className="session-row" ref={item}>
+      <input type="radio" name={group} value={record.session_id} checked={checked} onChange={() => onSelect(record.session_id)} />
+      <span className="session-card">
+        <span className="row-top">
+          <strong>{record.product_area}</strong>
+          {checked && <Check size={16} aria-hidden="true" />}
+          <em className="tag tag-info num">{record.csat_score}/5</em>
+        </span>
+        <span className="row-meta">
+          <span>{record.source === "live" ? "Live" : "Demo"} · {labelRoute(record.route_mode)}</span>
+          <span className="mono">{record.session_id.slice(0, 8)}</span>
+        </span>
+        {Number.isFinite(date.getTime()) && <time dateTime={record.created_at}>{sessionDate.format(date)}</time>}
+      </span>
+    </label>
+  );
+}
+
+function ReportDetail({ selected, notify }: { selected: FeedbackRecord; notify: (message: string) => void }) {
+  const [showTranscript, setShowTranscript] = useState(false);
+  const transcriptId = useId();
+  const pipeline = selected.pipeline_mode === "modular" ? "Modular" : "OpenAI Realtime";
+  const resource = `/api/feedback/${encodeURIComponent(selected.session_id)}`;
+  return (
+    <Widget
+      className="report-detail"
+      title={selected.product_area}
+      subtitle={`${selected.source === "live" ? "Live" : "Demo"} · ${pipeline} · ${labelRoute(selected.route_mode)}`}
+      actions={
+        <>
+          <span className="tag tag-info num">{selected.csat_score}/5</span>
+          <CopyReportButton report={selected} notify={notify} label="Copy MD" />
+          <a className="ghost" href={`${resource}/export.md`} download aria-label="Download MD report" title="Download Markdown with transcript">
+            <Download size={14} /> MD
+          </a>
+          <a className="ghost" href={`${resource}/export.json`} download aria-label="Download JSON report" title="Download the complete record as JSON">
+            <Download size={14} /> JSON
+          </a>
+        </>
+      }
+      bodyClassName="prose"
+    >
+      <h3>Executive summary</h3>
+      <p className="summary">{selected.summary}</p>
+      <div className="pair">
+        <Block title="Pain points" items={selected.pain_points} />
+        <Block title="Follow-up actions" items={selected.action_items} />
+      </div>
+      {selected.highlights.length > 0 && <Block title="Verbatim highlights" items={selected.highlights} />}
+      <div className="report-meta">
+        <span>Sentiment <strong>{selected.sentiment}</strong></span>
+        <span>Follow-up <strong>{selected.follow_up_permitted ? "Allowed" : "Not requested"}</strong></span>
+      </div>
+      <AudioMetrics report={selected} />
+      <button type="button" className="disclosure" aria-controls={transcriptId} aria-expanded={showTranscript} onClick={() => setShowTranscript((open) => !open)}>
+        {showTranscript ? "Hide transcript" : "Show transcript"} <ChevronDown size={16} />
+      </button>
+      <div id={transcriptId} hidden={!showTranscript}>
+        {showTranscript && <Transcript turns={selected.transcript} />}
+      </div>
+    </Widget>
   );
 }
 
@@ -197,7 +287,7 @@ function Block({ title, items }: { title: string; items: string[] }) {
   );
 }
 
-function csvHref(query: { route: string; pipeline: string; sentiment: string; q: string }): string {
+function csvHref(query: ReportQuery): string {
   const params = new URLSearchParams();
   if (query.route) params.set("route", query.route);
   if (query.pipeline) params.set("pipeline", query.pipeline);

@@ -7,8 +7,10 @@ export type ReportQuery = { route: string; pipeline: string; sentiment: string; 
 const emptyQuery: ReportQuery = { route: "", pipeline: "", sentiment: "", q: "" };
 
 interface WorkspaceSnapshot {
+  tick: number;
   config: StudioConfig;
   records: FeedbackRecord[];
+  recent: FeedbackRecord[];
   stats: FeedbackStats;
   query: ReportQuery;
 }
@@ -22,6 +24,7 @@ export function useWorkspace() {
   const [tick, setTick] = useState(0);
 
   const reload = useCallback(() => setTick((value) => value + 1), []);
+  const resetQuery = useCallback(() => setQuery(emptyQuery), []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -33,7 +36,12 @@ export function useWorkspace() {
     ])
       .then(([config, records, stats]) => {
         if (controller.signal.aborted) return;
-        setSnapshot({ config, records, stats, query });
+        // Navigation always shows the latest calls, independent of the report filters.
+        const filtered = Boolean(query.route || query.pipeline || query.sentiment || query.q);
+        setSnapshot((previous) => ({
+          config, records, stats, query, tick,
+          recent: filtered ? previous?.recent ?? [] : records.slice(0, 6),
+        }));
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
@@ -50,11 +58,14 @@ export function useWorkspace() {
   return {
     config,
     records: matchesQuery ? snapshot.records : [],
+    recent: snapshot?.recent ?? [],
     stats: snapshot?.stats ?? null,
     loadingReports: !matchesQuery && !error,
+    refreshing: snapshot?.tick !== tick && !error,
     error,
     query,
     setQuery,
+    resetQuery,
     route: route ?? config?.default_route ?? "krisp_split_path",
     setRoute,
     pipeline: pipeline ?? config?.default_pipeline ?? "modular",

@@ -1,6 +1,7 @@
 import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { App } from "./App";
 import { useWorkspace } from "./hooks/useWorkspace";
+import { demoRecord } from "./test-fixtures";
 import type { StudioConfig } from "./types";
 
 const config: StudioConfig = {
@@ -53,6 +54,7 @@ const config: StudioConfig = {
 };
 
 beforeEach(() => {
+  window.history.replaceState({}, "", "/");
   localStorage.clear();
   document.documentElement.dataset.theme = "light";
   vi.stubGlobal(
@@ -157,4 +159,70 @@ it("returns keyboard focus when the navigation drawer closes", async () => {
   fireEvent.keyDown(window, { key: "Escape" });
   expect(menu).toHaveFocus();
   expect(screen.getByRole("main")).not.toHaveAttribute("inert");
+});
+
+it("keeps a demo free across route changes, navigation and a new session", async () => {
+  const defaults = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    if (input === "/api/config") return Response.json({ ...config, live_ready: true, openai_configured: true });
+    return defaults(input, init);
+  });
+  render(<App />);
+  const button = (name: string) => screen.getByRole("button", { name });
+  await screen.findByRole("button", { name: "$0 Demo" });
+  fireEvent.click(button("Raw Mic"));
+  expect(button("$0 Demo")).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getAllByText("Original audio")).toHaveLength(2);
+  fireEvent.click(button("Feedback Reports"));
+  fireEvent.click(button("New Session"));
+  expect(button("Run $0 Demo Call")).toBeEnabled();
+  fireEvent.click(button("Live Mic"));
+  expect(button("Start Live Call")).toBeEnabled();
+  fireEvent.click(button("Krisp Isolation"));
+  expect(button("Start Live Call")).toBeDisabled();
+  expect(screen.getByRole("alert")).toHaveTextContent("Raw Mic");
+  expect(screen.getAllByText("Cleaned audio")).toHaveLength(2);
+  fireEvent.click(button("$0 Demo"));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  await waitFor(() => expect(button("Run $0 Demo Call")).toBeEnabled());
+});
+
+it("preserves recent sessions during search and opens the newly saved report despite an earlier filter", async () => {
+  const older = { ...demoRecord, session_id: "older", product_area: "checkout" };
+  const reports = [older];
+  vi.mocked(fetch).mockImplementation(async (input) => {
+    const url = String(input);
+    if (url === "/api/config") return Response.json(config);
+    if (url === "/api/feedback/stats") return Response.json({
+      total_calls: reports.length, average_csat: 4, positive_sentiment_pct: 0, barge_ins_prevented: 0,
+    });
+    if (url.startsWith("/api/feedback?")) {
+      return Response.json({ sessions: url.includes("q=") ? [] : reports });
+    }
+    if (url === "/api/demo/sessions") return Response.json({ session_id: demoRecord.session_id, status: "running" });
+    if (url.endsWith("/events")) return new Response('event: done\ndata: {"kind":"done","payload":{}}\n\n');
+    if (url === "/api/feedback/" + demoRecord.session_id) {
+      reports.unshift(demoRecord);
+      return Response.json(demoRecord);
+    }
+    throw new Error("Unexpected request " + url);
+  });
+  render(<App />);
+  const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+  fireEvent.click(await screen.findByRole("button", { name: "Feedback Reports" }));
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "unmatched" } });
+  click("Search");
+  await screen.findByText("No matching sessions");
+  expect(screen.getByRole("button", { name: /checkout/i })).toBeEnabled();
+  click("Voice Studio");
+  click("Noisy Café");
+  const view = await screen.findByRole("button", { name: "View report" });
+  expect(screen.getByText(demoRecord.summary)).toBeVisible();
+  click("Raw Mic");
+  expect(screen.queryByText(demoRecord.summary)).not.toBeInTheDocument();
+  expect(view).toHaveTextContent("Last report");
+  fireEvent.click(view);
+  expect(await screen.findByRole("radio", { name: /login/i })).toBeChecked();
+  expect(screen.getByRole("searchbox")).toHaveValue("");
+  expect(screen.getByRole("button", { name: /login/i })).toHaveAttribute("aria-current", "true");
 });

@@ -15,9 +15,9 @@ make setup PYTHON=python3.12
 make app
 ```
 
-1. Open [Voice Studio](http://127.0.0.1:7865/). Select **$0 Demo**, **Modular**, and **Krisp Split Path**.
+1. Open [Voice Studio](http://127.0.0.1:7865/). Select **$0 Demo**, **Modular** and **Krisp Split Path**. On phones, expand the settings below **Input mode** to change the pipeline or route.
 2. Select **Run $0 Demo Call**. The default Noisy Café scenario uses scripted turns and simulated audio telemetry. It needs no microphone, provider keys, or paid requests.
-3. Wait for **Saved**. Open [Feedback Reports](http://127.0.0.1:7865/reports) and select the login session. The expected score is **4/5**. Review the transcript, highlights, pain points, proposed actions, and follow-up permission.
+3. Wait for **Saved** and select **View report**. The login session should show **4/5** in [Feedback Reports](http://127.0.0.1:7865/reports). Review the transcript, highlights, pain points, proposed actions and follow-up permission.
 4. Try **Raw Mic** or **Krisp Isolation** with the same scenario to compare how each route handles interruptions and short answers.
 
 **End** stops demo playback in the browser. The server can finish the script and save the report. In live mode, **End** disconnects the microphone and waits for the report. A live call needs transcribed caller speech to produce a report.
@@ -46,7 +46,7 @@ test -e .env || cp .env.example .env
 
 Set `OPENAI_API_KEY` in `.env` and choose a route. Use `ISOLATION_ROUTE=raw` to start with OpenAI alone. For the default split path, also set `KRISP_BACKEND=cloud` and `KRISP_API_KEY`, or follow the [local VIVA instructions](docs/live-setup.md#local-viva).
 
-Stop any server using the same port and run `make live-agent`. Select **Live Mic**, start the call, and allow microphone access. Live calls and provider verification can incur charges. The **Live ready** indicator means an OpenAI key is configured. It does not verify credentials, model access, or network connectivity.
+Stop any server using the same port and run `make live-agent`. Select **Live Mic**, start the call and allow microphone access. Live calls and provider verification can incur charges. **OpenAI key set** indicates that a key is present. It does not verify credentials, model access or network connectivity.
 
 | Pipeline | Live processing |
 | --- | --- |

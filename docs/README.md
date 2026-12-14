@@ -21,14 +21,14 @@ make app
 ```
 
 1. Open [Voice Studio](http://127.0.0.1:7865/). Under **Input mode**, select **$0 Demo** even if live credentials are available.
-2. Choose **Modular** and **Krisp Split Path**, then select **Run $0 Demo Call**. The initial scenario is **Noisy Café**.
-3. Wait for **Saved**. In [Feedback Reports](http://127.0.0.1:7865/reports), enter `login` and select **Search**. Open the latest matching demo and select **Show transcript**.
+2. Choose **Modular** and **Krisp Split Path**. On phones, tap the row below **Input mode** to expand these settings. The **Audio routing** preview illustrates which signal each stage receives.
+3. Select **Run $0 Demo Call**. The initial scenario is **Noisy Café**. Wait for **Saved**, then choose **View report** and **Show transcript**.
 4. Check the summary against the caller’s words. The caller describes a freeze after fingerprint login, gives a score of **4/5** and agrees to follow-up.
-5. Select **Reset** to clear the filters. Return to Voice Studio to try another script. Selecting a scenario button starts it immediately.
+5. Enter `login` and select **Search** to find similar reports. Select **Reset** to clear the filters. Return to Voice Studio to try another script. Selecting a scenario starts it immediately.
 
 **End** stops demo playback in the browser. The server can still finish and save the report. Each run creates a separate session and contributes to the report totals.
 
-![Voice Studio after Noisy Café, showing the saved login report, mixed sentiment, 4/5 score and audio telemetry](assets/studio.png)
+![Voice Studio with the free demo selected, a preview of Split Path audio routing and three playable scenarios](assets/studio.png)
 
 [Watch the scripted walkthrough](assets/demo.gif) to see the call, the saved report and the expanded transcript.
 
@@ -54,7 +54,9 @@ With Split Path, the agent can keep speaking through a background conversation w
 
 ## Review and export feedback
 
-- **Search** matches the summary, product area and transcript. Combine it with sentiment, route and pipeline filters. Select **Reset** to clear all filters.
+- In [Feedback Reports](http://127.0.0.1:7865/reports), **Search** matches the summary, product area and transcript. On phones, open **Filters** for sentiment, route and pipeline. Selecting a filter also applies the text in the search box. **Reset** clears everything.
+- Use the arrow keys in **Sessions** to change reports. Selecting a different session closes the previous transcript. The sidebar lists recent calls independently of the filters.
+- **View report** opens the call you just saved. If you change its settings, use **Last report** to reopen it. Saving a new call clears previous report filters. Use **Refresh data** to check for a report that finished saving in the background.
 - The totals cover all saved calls, including demos. **Noise Blocked** counts simulated interruptions prevented in demos. [API statistics](api.md#search-and-statistics) explains the calculation.
 - **Copy MD** copies the product area, summary, pain points and follow-up actions. **MD** and **JSON** download it with its transcript. **Export CSV** downloads up to 200 matching summaries using the applied filters.
 - Check live scores, proposed actions and follow-up permission against the transcript before contacting a caller. Protect downloaded files and clipboard contents as carefully as the database.

@@ -88,13 +88,13 @@ Stop any previous server on the same port. Start the native server from the repo
 make live-agent
 ```
 
-This target exits with status 2 if `OPENAI_API_KEY` is missing. `make app` also supports live calls when configured and allows demo use without the key. **Live ready** indicates that an OpenAI key is present. It does not test credentials, model access, the selected cleaner or the network.
+This target exits with status 2 if `OPENAI_API_KEY` is missing. `make app` also supports live calls when configured and allows demo use without the key. **OpenAI key set** indicates that a key is present. It does not test credentials, model access, the selected cleaner or the network.
 
-1. Open [Voice Studio](http://127.0.0.1:7865/). Confirm the route and pipeline, then choose **Live Mic** under **Input mode**.
+1. Open [Voice Studio](http://127.0.0.1:7865/). Confirm the route and pipeline, then choose **Live Mic** under **Input mode**. On phones, expand the row below the mode buttons to see the pipeline and route choices. Changing routes keeps your selected mode.
 2. Select **Start Live Call**. The Studio reserves a session before requesting microphone access. Allow access within five minutes. Start a new call if the reservation expires.
 3. Wait for the greeting. Give a short example with a product area, a score and an explicit answer about follow-up. Use **Mute** and **Unmute** to check the microphone controls.
 4. Wait for the final caller words to appear in the transcript, then select **End**. Stay on the page until **Saved** appears. Leaving the Studio disconnects the call. The server needs at least one transcribed caller turn to create a report.
-5. Open [Feedback Reports](http://127.0.0.1:7865/reports), confirm the **Live** source and select **Show transcript**. Compare the score and permission with what you said. Download **JSON** to inspect `telemetry.failover_to_raw` and `telemetry.failover_reason`.
+5. Select **View report** to open [Feedback Reports](http://127.0.0.1:7865/reports). Confirm the **Live** source and select **Show transcript**. Compare the score and permission with what you said. Live metrics include caller turns, agent turns, input frames and latency. If the call switched to raw audio, inspect `telemetry.failover_reason` in the **JSON** download.
 
 ## Troubleshoot a call
 

@@ -1,3 +1,4 @@
+import { countersFrom } from "../feedback";
 import { useEffect, useRef, useState } from "react";
 import { fetchRecord, fetchSessionWhenSaved, openLiveSession, startDemo, streamSession } from "../api/client";
 import { startLiveCall, type LiveCall } from "../api/live";
@@ -13,22 +14,25 @@ import type {
 } from "../types";
 
 const idleCounters = { leaked: 0, bargeIns: 0, clipped: 0, turns: 0, latency: 0, latencyBasis: "" };
+const noTimestamps: Record<number, string> = {};
 
 export function useStudioCall({
   config,
+  initialMode,
   route,
   pipeline,
   onSaved,
   notify,
 }: {
   config: StudioConfig;
+  initialMode?: "demo" | "live";
   route: RouteId;
   pipeline: PipelineId;
   onSaved: (record: FeedbackRecord) => void;
   notify: (message: string) => void;
 }) {
-  const manualMode = useRef(false);
-  const [mode, setModeState] = useState<"demo" | "live">(() => preferredCallMode(config, route));
+  // Pick an initial mode once. Changing the route must never turn a demo into a paid call.
+  const [mode, setModeState] = useState<"demo" | "live">(() => initialMode ?? preferredCallMode(config, route));
   const [state, setState] = useState<CallState>("idle");
   const [turns, setTurns] = useState<TranscriptTurn[]>([]);
   const [receivedAt, setReceivedAt] = useState<Record<number, string>>({});
@@ -43,28 +47,26 @@ export function useStudioCall({
   const finishing = useRef<AbortSignal | null>(null);
   const nextTurn = useRef(0);
   const liveReason = liveBlocker(config, route);
-  const running =
-    state === "connecting" || state === "listening" || state === "speaking" || state === "extracting";
+  const active = state === "listening" || state === "speaking";
+  const running = active || state === "connecting" || state === "extracting";
 
   useEffect(() => {
     return () => abortRef.current?.abort();
   }, []);
 
-  useEffect(() => {
-    if (manualMode.current) return;
-    setModeState(preferredCallMode(config, route));
-  }, [config, route]);
-
   function setMode(next: "demo" | "live") {
-    manualMode.current = true;
+    if (running || next === mode) return;
     setModeState(next);
+    setGuidance("");
+    if (state === "error") setState("idle");
   }
 
   useEffect(() => {
-    if (!running) return;
-    const timer = window.setInterval(() => setSeconds((value) => value + 1), 1000);
+    if (!active) return;
+    const started = performance.now();
+    const timer = window.setInterval(() => setSeconds(Math.floor((performance.now() - started) / 1000)), 1000);
     return () => window.clearInterval(timer);
-  }, [running]);
+  }, [active]);
 
   function stamp(turn: TranscriptTurn) {
     const at = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -228,7 +230,8 @@ export function useStudioCall({
     }
     controller.abort();
     setState("idle");
-    notify(mode === "demo" ? "Demo playback stopped" : "Connection canceled");
+    setGuidance("");
+    notify(mode === "demo" ? "Playback stopped. The demo report may still be saved." : "Connection canceled");
   }
 
   function toggleMute() {
@@ -238,12 +241,18 @@ export function useStudioCall({
     setMuted(next);
   }
 
+  // Browser callbacks can split or miss a turn. Never attach their times to different saved text.
+  const transcript = report?.transcript ?? turns;
+  const keepTimes = report?.source !== "live" || transcript.every(
+    (turn, index) => turn.role === turns[index]?.role && turn.text === turns[index]?.text,
+  );
+
   return {
     mode,
     setMode,
     state,
-    turns,
-    receivedAt,
+    turns: transcript,
+    receivedAt: keepTimes ? receivedAt : noTimestamps,
     counters,
     seconds,
     muted,
@@ -260,17 +269,6 @@ export function useStudioCall({
   };
 }
 
-function countersFrom(telemetry: Telemetry) {
-  return {
-    leaked: telemetry.leaked_background_words,
-    bargeIns: telemetry.false_barge_ins,
-    clipped: telemetry.clipped_words,
-    turns: telemetry.caller_turns + telemetry.agent_turns + telemetry.bystander_turns,
-    latency: telemetry.isolation_latency_ms,
-    latencyBasis: telemetry.isolation_latency_basis ?? "",
-  };
-}
-
 export function preferredCallMode(config: StudioConfig, route: RouteId): "demo" | "live" {
   if (!config.live_ready || liveBlocker(config, route)) return "demo";
   return "live";
@@ -284,5 +282,5 @@ function liveBlocker(config: StudioConfig, route: RouteId): string {
   const cloud = config.krisp_backend === "cloud" && config.krisp_cloud_configured;
   const viva = config.krisp_backend === "viva" && config.krisp_viva_configured;
   if (cloud || viva) return "";
-  return "This route needs KRISP_BACKEND=cloud with KRISP_API_KEY, or viva with a model path. The demo still simulates it.";
+  return "Choose Raw Mic for a live call without Krisp, or configure Krisp Cloud or local VIVA for this route.";
 }

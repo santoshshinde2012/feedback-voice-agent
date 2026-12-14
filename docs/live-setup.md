@@ -5,15 +5,15 @@ The $0 demo does not need this page. Come here when you want the browser microph
 ## 1. Install
 
 ```bash
-make setup
-cp .env.example .env
+make setup PYTHON=python3.12
+test -e .env || cp .env.example .env
 ```
 
 Edit `.env`. Do not commit it.
 
 ## 2. OpenAI
 
-Set `OPENAI_API_KEY`.
+Set `OPENAI_API_KEY`. To use OpenAI alone, set `ISOLATION_ROUTE=raw`. The default split path requires a configured Krisp backend.
 
 `PIPELINE_MODE=modular` assembles:
 
@@ -21,7 +21,7 @@ Set `OPENAI_API_KEY`.
 - `OpenAILLMService` with `OPENAI_LLM_MODEL` (default `gpt-4o-mini`)
 - `OpenAIRealtimeTTSService` with `OPENAI_TTS_MODEL` and `OPENAI_TTS_VOICE` (defaults `gpt-realtime-2.1-mini` and `marin`)
 
-That TTS service is still a text-to-speech stage. It is not the speech-to-speech session. Pipecat’s older HTTP TTS client is deprecated, so this repo does not use it.
+In this pipeline the speech synthesis stage reads the language model’s text response aloud.
 
 `PIPELINE_MODE=realtime` assembles `OpenAIRealtimeLLMService` with `OPENAI_REALTIME_MODEL` (default `gpt-realtime-2.1`). Input transcription uses `OPENAI_STT_MODEL` so the report still receives caller text.
 
@@ -50,9 +50,9 @@ KRISP_VIVA_API_KEY=your-sdk-key
 KRISP_VIVA_FILTER_MODEL_PATH=/path/to/krisp-viva-model.kef
 ```
 
-The adapter imports Pipecat’s `KrispVivaFilter` only when a frame is cleaned. If the SDK is missing, live Krisp routes fail with `IsolatorUnavailable` and the $0 demo still runs.
+The adapter imports Pipecat’s `KrispVivaFilter` when it first cleans a frame. The Studio checks whether a model path is configured. A missing SDK or unusable model can cause the call to continue with raw audio. Check `telemetry.failover_to_raw` in the JSON export.
 
-SDK 1.6.1 and later need the API key. The SDK is initialized by the filter. This process does not log the key.
+The filter initializes the SDK using the configured model and SDK key.
 
 ## 4. Start
 
@@ -60,9 +60,11 @@ SDK 1.6.1 and later need the API key. The SDK is initialized by the filter. This
 make live-agent
 ```
 
-Open `http://127.0.0.1:7865`. Choose a route and a pipeline. **Start live WebRTC call** asks the browser for the microphone and posts an SDP offer to `/api/webrtc/offer`. ICE uses a public STUN server so a laptop and the local server can connect. This is a local peer connection, not a hosted media network.
+Open [Voice Studio](http://127.0.0.1:7865). Choose a route and a pipeline. **Start Live Call** asks the browser for the microphone and posts an SDP offer to `/api/webrtc/offer`. ICE uses a public STUN server to negotiate a direct connection.
 
-When the caller hangs up, the runner reads the transcript observer and saves a feedback record. The SQLite file still has no audio column.
+Allow microphone access within five minutes of starting the call. If the reservation expires, start a new call. Leaving the Studio disconnects the active call. To see the report immediately, press **End** and wait for **Saved**.
+
+The runner saves a text report when the caller hangs up and there is caller speech in the transcript. A call with no transcribed caller speech produces no report. If the Studio cannot confirm the save, check **Feedback Reports**. A slow extraction can finish after the Studio stops waiting.
 
 To prove the whole path with your keys, run `make test-e2e`. It places real WebRTC calls against a server on a free port with a temporary database, and leaves any server you already run alone.
 

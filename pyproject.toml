@@ -9,7 +9,10 @@ license-files = ["LICENSE"]
 authors = [{ name = "feedback-voice-agent contributors" }]
 dependencies = [
   "pipecat-ai[openai,webrtc]==1.18.0",
+  "numpy>=2",
+  "websockets>=14",
   "fastapi>=0.115",
+  "starlette>=0.40",
   "uvicorn>=0.32",
   "pydantic>=2.10",
   "pyyaml>=6",
@@ -30,7 +33,7 @@ dev = [
 feedback-agent = "feedback_agent.__main__:main"
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]

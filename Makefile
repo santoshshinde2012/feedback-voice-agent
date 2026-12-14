@@ -16,14 +16,14 @@ help:
 
 setup:
 	$(PYTHON) -m venv $(VENV)
-	$(VENV)/bin/pip install --upgrade pip
-	$(VENV)/bin/pip install -e ".[dev]"
-	cd web && npm install && npm run build
+	$(VENV)/bin/python -m pip install -c constraints.txt -e ".[dev]"
+	cd web && npm ci && npm run build
 
 app:
 	$(VENV)/bin/python -m feedback_agent
 
 check: test
+	$(VENV)/bin/python -m pip check
 	$(VENV)/bin/ruff check .
 	$(VENV)/bin/ruff format --check .
 	$(VENV)/bin/mypy --strict src tests scripts

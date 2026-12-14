@@ -1,6 +1,6 @@
 # Architecture
 
-The agent is a small set of layers. Arrows point inward. A use case never constructs a Krisp client, an OpenAI client, or a SQLite connection. The composition root in `bootstrap/container.py` does that once.
+The composition root in `bootstrap/container.py` selects adapters and injects them into use cases. Adapters own their resources. Each call gets its own isolator, and the SQLite repository opens and closes a connection per operation.
 
 ```
 browser  -->  api/  -->  application/  -->  ports/  <--  adapters/
@@ -9,7 +9,9 @@ browser  -->  api/  -->  application/  -->  ports/  <--  adapters/
                            domain/  <-------- domain/
 ```
 
-`domain/` imports nothing else in this package. `ports/` imports `domain/` only. `application/` imports `domain/` and `ports/` only. `api/` imports `application/`, `domain/`, and `ports/` only. `bootstrap/` is the only place that constructs Krisp, OpenAI, SQLite, and Pipecat objects and hands them to use cases. `tests/test_architecture.py` parses every file and fails the build if that direction is broken.
+Within this package, the domain depends only on itself. Ports can import the domain. Application code can import ports and the domain. Both HTTP and media adapters call application services. The API also uses the shared request logging module. Neither adapter layer imports the other or the composition root.
+
+`tests/test_architecture.py` checks those boundaries for direct, aliased and relative imports. The contract and integration tests cover behavior that an import check cannot prove.
 
 ## Single responsibility
 
@@ -26,9 +28,13 @@ browser  -->  api/  -->  application/  -->  ports/  <--  adapters/
 | `api/` | JSON, server-sent events, static `web/dist`, loopback checks, rate limit, security headers | Business rules and vendor SDKs |
 | `bootstrap/` | YAML, environment, and wiring | Request handling |
 
+The Studio hook owns call state and the current cancellation signal. The browser media adapter owns the Pipecat client and remote playback. A new session, navigation away from the Studio, or cancellation during setup releases the previous call. The UI shows **Saved** only after it reads the report.
+
 ## Open/closed
 
-`IsolatorRegistry.register_cleaner` and `PipelineRegistry.register` are the extension points. `DemoFeedbackUseCase.run` asks the registry for a route and a pipeline mode. Adding a cleaner is a new class plus one `register_cleaner` call in the composition root.
+`IsolatorRegistry.register_cleaner` and `PipelineRegistry.register` are the extension points. `DemoFeedbackUseCase.run` asks the registry for a route and a pipeline mode. The registry also tells the live use case whether a configured cleaner is available. Replacing a cleaner for an existing backend requires changing its registration in the composition root. A new backend identifier also needs configuration and Studio support.
+
+The demo registers a scripted strategy for every `VoicePipelineMode`. The OpenAI text strategy supports contract tests and provider checks. Live audio uses Pipecat assembly directly. A new live mode needs its own stage plan, Pipecat assembly, Studio controls and contract tests.
 
 The three routes are wrappers, not copies of the Krisp client:
 
@@ -45,17 +51,27 @@ A contract test builds every isolator, extractor, pipeline strategy, and reposit
 - Isolators keep the sample rate and the sample count. Raw output matches the input. Isolation gives VAD and STT the same bytes. Split path gives STT the original bytes. Every cleaner and every isolator implements `connect` and `aclose`. When there is nothing to open or close, they return. The live runner closes the isolator after every call, so a Krisp Cloud socket or a VIVA filter never outlives its call. A frame whose shape does not match the input raises `IsolatorUnavailable`.
 - Extractors, given one transcript that contains a score of four, a login freeze, a transfer compliment, a follow-up request, and a leaked “4821”, all return CSAT 4, product area `login`, mixed sentiment, follow-up allowed, and a summary that does not repeat the leaked number.
 - Pipeline strategies return a non-empty reply and a stage list that matches `domain/catalog.py`. Modular plans include `stt`, `llm`, and `tts`. Realtime plans include `realtime` and not those separate stages.
-- Repositories round-trip a record, list newest `created_at` first, and never persist an audio key.
+- Repositories round-trip a text record, list newest `created_at` first, filter before limiting results and return identical report totals. SQLite also rejects audio keys on write.
 
 The deterministic cleaner is the one that *models* barge-in and clipping. That behavior is an extra test, not a requirement of the Cloud or VIVA doubles, which only have to honor the shape contract.
 
 ## Interface segregation
+
+Only `api/app.py` consumes the full `StudioServices` interface. The reports router receives query and export services. The live router receives session and offer services. The demo router receives playback, events, pacing and a rate limiter. Each protected router inherits the same local-access check. The system router needs a public settings snapshot and a readiness check.
 
 Read and write are different protocols. The export use case depends on the query use case, which depends only on `FeedbackReader`. The demo use case depends on `FeedbackWriter` and does not list old sessions. `VoiceCleaner` is smaller than `AudioIsolator`: it cleans one frame. The route decides who hears it. `ChatClient` is text-only, so the extractor and the strategy tests never open a realtime socket. `StudioSnapshot` is the settings the studio may show. `HttpPolicy` is CORS and rate limits. The SQLite path stays on the composition root and is not part of either protocol.
 
 ## Dependency inversion
 
 Use-case constructors take the protocols (and the small factory protocols). Tests pass an in-memory repository and the deterministic cleaner. The live runner is an adapter that calls `LiveFeedbackUseCase.finalize` with text turns after the Pipecat worker stops. The use case does not know that Pipecat existed.
+
+## Call completion and failure handling
+
+- The server reserves a live session while the browser requests microphone access. It keeps up to 256 unclaimed reservations for five minutes each, pruning them on access. These limits apply only before a call starts.
+- A client can retry an explicit reservation if signaling fails before media starts. An offer without a session ID gets a fresh ID. Failed implicit offers release that reservation. Unknown, expired and reused IDs are rejected.
+- The first accepted offer starts one media runner. Renegotiation uses the existing peer and can rotate its ID on restart. An obsolete peer cannot start a replacement call.
+- A live call needs a nonempty caller turn to produce a report. Provider or parsing failures during extraction fall back to local rules. The fallback looks for an explicit request for contact and treats a detected refusal as a veto. It may miss unfamiliar phrasing.
+- Both flows publish `done` after the database write succeeds. A failed media run or background demo produces an error event. Shutdown disconnects peers, gives running media tasks up to five seconds to finish, then cancels remaining work and waits for cleanup before closing the repository.
 
 ## Audio paths inside Pipecat
 
@@ -98,4 +114,10 @@ A `TranscriptObserver` keeps finalized text only. Input audio frames are not cop
 
 If Krisp times out, cannot be reached, or returns a frame whose shape does not match the input, `FailoverIsolator` keeps the session on raw audio. Each request gets a steady-state budget plus the length of the audio it carries. The report stays on the route the caller picked and sets `failover_to_raw` in telemetry.
 
-HTTP errors use one envelope: `error`, `code`, `detail`, and `request_id`. Logs include the request id and never the API key or the audio bytes. SQLite runs in WAL mode with indexes on `created_at`, `route_mode`, and `sentiment`. `GET /api/feedback` filters with bound parameters.
+## Reports and operations
+
+The API maps domain errors to an envelope with `error`, `code`, `detail` and `request_id`. Access logs carry the same request ID as the response. The [operations guide](operations.md) describes the loopback boundary, request limits, and recovery procedure.
+
+SQLite runs in WAL mode with indexes on `created_at`, `route_mode` and `sentiment`. The repository serializes initial setup across worker threads. It applies structured filters and limits in SQL. Keyword matching uses the same Unicode text rules as the memory store and reads candidates until it has enough matches. A rare search term can still require a full scan.
+
+The dashboard aggregates counts and scores in SQLite and shares the rounding rules with the memory store. Only scripted demos label moments when a bystander would have interrupted the agent. The prevented interruption count includes only these labeled events. The final streamed demo telemetry matches the saved report.

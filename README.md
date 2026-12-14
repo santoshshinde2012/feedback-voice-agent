@@ -4,7 +4,7 @@ Collect product feedback in a browser call and turn the conversation into a sear
 
 **Deployment scope** — Run one server process on a trusted workstation. Anyone with access to the local control API can read reports and start calls that incur provider charges. The application has no user accounts or tenant isolation. Keep the listener private.
 
-[Live setup](docs/live-setup.md) · [Operations](docs/operations.md) · [Architecture](docs/architecture.md) · [License](LICENSE)
+[Studio guide](docs/README.md) · [Live setup](docs/live-setup.md) · [API](docs/api.md) · [Operations](docs/operations.md) · [Architecture](docs/architecture.md) · [Testing](docs/testing.md) · [License](LICENSE)
 
 ## Run your first call
 
@@ -22,9 +22,7 @@ make app
 
 **End** stops demo playback in the browser. The server can finish the script and save the report. In live mode, **End** disconnects the microphone and waits for the report. A live call needs transcribed caller speech to produce a report.
 
-[Scripted walkthrough](docs/assets/demo.gif) · [Recorded WebRTC call](docs/assets/demo-live.mp4)
-
-These recordings show an earlier Studio layout.
+[Watch the current scripted walkthrough](docs/assets/demo.gif) · [Recorded WebRTC call in an earlier Studio layout](docs/assets/demo-live.mp4)
 
 ## Choose an audio route
 
@@ -113,7 +111,7 @@ The [OpenAPI schema](http://127.0.0.1:7865/openapi.json) includes signaling and 
 | `make verify-live` | Metered | Bounded OpenAI and Krisp Cloud checks |
 | `make test-e2e` | Metered | Live WebRTC calls with generated speech, both pipelines, isolation, reporting, and exports on a temporary server and database |
 
-The metered commands read credentials from `.env` or `ENV_FILE`. Run `make help` for all targets. See the [architecture guide](docs/architecture.md) for dependency boundaries, extension points, and failure handling.
+The metered commands read credentials from `.env` or `ENV_FILE`. See the [testing guide](docs/testing.md) for prerequisites, skipped checks and manual microphone verification. Run `make help` for all targets.
 
 ## License and support
 
